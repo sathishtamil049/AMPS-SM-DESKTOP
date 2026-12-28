@@ -1,0 +1,69 @@
+{
+  "name": "amps-sm-desktop",
+  "version": "1.0.0",
+  "buildCode": 1,
+  "description": "AMPS-SM Milk Procurement & Dairy Management ERP \u2014 Windows Desktop with Persistent COM Hardware Manager & Silent PrintHost",
+  "main": "src/main.js",
+  "author": "SMIT Park / VRPD-19 Koovadu MPCS",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "electron-builder install-app-deps",
+    "dist": "electron-builder --win nsis portable --x64",
+    "dist:nsis": "electron-builder --win nsis --x64",
+    "dist:portable": "electron-builder --win portable --x64"
+  },
+  "dependencies": {
+    "serialport": "^12.0.0"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.smitpark.ampssm.desktop",
+    "productName": "AMPS-SM Dairy ERP",
+    "copyright": "Copyright \u00a9 2026 AMPS-SM Dairy ERP",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/serialport/**/*",
+      "node_modules/@serialport/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AMPS-SM Dairy ERP",
+      "artifactName": "AMPS_SM_Desktop_Setup_v${version}.exe"
+    },
+    "portable": {
+      "artifactName": "AMPS_SM_Desktop_Portable_v${version}.exe"
+    }
+  }
+}
