@@ -1,0 +1,45 @@
+name: Build AMPS-SM Windows Desktop (.EXE)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies & rebuild native serialport for Electron
+        run: npm install
+
+      - name: Build Windows NSIS Setup & Portable EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npx electron-builder --win nsis portable --x64 --publish never
+
+      - name: Generate SHA-256 Checksums & Summary
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path dist -Filter "*.exe"
+          "### AMPS-SM Windows Desktop (.EXE) Ready" >> $env:GITHUB_STEP_SUMMARY
+          foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            ('- **{0}** ({1} MB) — SHA-256: `{2}`' -f $f.Name, $mb, $hash) >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload Windows EXE Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AMPS-SM-Windows-Desktop-EXE
+          path: dist/*.exe
+          retention-days: 30

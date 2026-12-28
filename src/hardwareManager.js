@@ -203,13 +203,50 @@ class HardwareManager extends EventEmitter {
         const presetObj = ANALYSER_PRESETS.find((x) => x.key === presetKey) || ANALYSER_PRESETS[0];
 
         if (kind === "analyser" && (presetObj.protocol === "bcd_8" || presetObj.protocol === "bcd_stream")) {
+          let hexBuf = "";
+          let hexTimer = null;
           port.on("data", (buf) => {
-            const hex = Buffer.from(buf).toString("hex").toUpperCase();
-            this._handleIncomingLine(kind, hex);
+            hexBuf += Buffer.from(buf).toString("hex").toUpperCase();
+            if (hexBuf.length >= 16) {
+              const out = hexBuf;
+              hexBuf = "";
+              if (hexTimer) { clearTimeout(hexTimer); hexTimer = null; }
+              this._handleIncomingLine(kind, out);
+            } else {
+              if (hexTimer) clearTimeout(hexTimer);
+              hexTimer = setTimeout(() => {
+                if (hexBuf.length > 0) {
+                  const out = hexBuf;
+                  hexBuf = "";
+                  this._handleIncomingLine(kind, out);
+                }
+              }, 220);
+            }
           });
         } else {
-          const parser = port.pipe(new ReadlineParser({ delimiter: "\n" }));
-          parser.on("data", (line) => this._handleIncomingLine(kind, String(line || "").replace(/\r/g, "").trim()));
+          let rxBuf = "";
+          let idleTimer = null;
+          const flushChunk = (txt) => {
+            const clean = String(txt || "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").trim();
+            if (clean) this._handleIncomingLine(kind, clean);
+          };
+          port.on("data", (buf) => {
+            rxBuf += Buffer.from(buf).toString("utf8");
+            if (rxBuf.length > 4096) rxBuf = rxBuf.slice(-1024);
+            const parts = rxBuf.split(/[\r\n]+/);
+            rxBuf = parts.pop() || "";
+            for (const part of parts) {
+              flushChunk(part);
+            }
+            if (idleTimer) clearTimeout(idleTimer);
+            if (rxBuf.trim().length > 0) {
+              idleTimer = setTimeout(() => {
+                const rem = rxBuf;
+                rxBuf = "";
+                flushChunk(rem);
+              }, 260);
+            }
+          });
         }
 
         port.on("error", (err) => {

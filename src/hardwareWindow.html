@@ -156,13 +156,19 @@
           <h3 style="margin:0;">🖨 Silent PrintHost Configuration (Dual Printer Routing)</h3>
           <span id="phBadge" class="badge b-ok">Active · http://127.0.0.1:19876</span>
         </div>
-        <div class="grid2">
+        <div class="grid3">
           <div class="fg"><label>Thermal Receipt Printer (2" / 3" / 4")</label><select id="prThermal"></select></div>
           <div class="fg"><label>Default Thermal Paper Width</label>
             <select id="prWidth">
               <option value="2inch">2" (58mm Thermal)</option>
               <option value="3inch">3" (80mm Thermal)</option>
               <option value="4inch">4" (100mm Wide Thermal)</option>
+            </select>
+          </div>
+          <div class="fg"><label>Thermal Print Engine</label>
+            <select id="prEngine">
+              <option value="win_gdi">Windows Native GDI (Best for Everycom / POS-58)</option>
+              <option value="chromium">Electron Chromium Spooler</option>
             </select>
           </div>
         </div>
@@ -324,6 +330,7 @@ async function refreshAll() {
   document.getElementById("prThermal").value = CFG.thermalPrinter || "";
   document.getElementById("prA4").value = CFG.a4Printer || "";
   document.getElementById("prWidth").value = CFG.thermalWidth || "2inch";
+  document.getElementById("prEngine").value = CFG.thermalPrintEngine || "win_gdi";
   document.getElementById("prFont2").value = CFG.fontScale2Inch || 11.5;
   document.getElementById("prFont4").value = CFG.fontScale4Inch || 12.5;
   document.getElementById("prSilent").checked = CFG.silentPrint !== false;
@@ -389,6 +396,7 @@ async function savePrinterCfg() {
   await AmpsShellApi.saveConfig({
     thermalPrinter: document.getElementById("prThermal").value,
     thermalWidth: document.getElementById("prWidth").value,
+    thermalPrintEngine: document.getElementById("prEngine").value,
     a4Printer: document.getElementById("prA4").value,
     fontScale2Inch: Number(document.getElementById("prFont2").value) || 11.5,
     fontScale4Inch: Number(document.getElementById("prFont4").value) || 12.5,

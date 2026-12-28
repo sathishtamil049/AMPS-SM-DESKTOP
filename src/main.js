@@ -45,6 +45,7 @@ function defaultConfig() {
     analyserTcpPort: 5002,
     thermalPrinter: "",
     thermalWidth: "2inch",
+    thermalPrintEngine: "win_gdi",
     fontScale2Inch: 11.5,
     fontScale4Inch: 12.5,
     a4Printer: "",
@@ -101,13 +102,27 @@ function broadcastToErp(channel, payload) {
   } catch (_e) {}
 }
 
+function dispatchSerialToErpMainWorld(eventName, kind, value) {
+  try {
+    if (!erpView || !erpView.webContents || erpView.webContents.isDestroyed()) return;
+    const kq = JSON.stringify(String(kind || ""));
+    const vq = JSON.stringify(String(value || ""));
+    const js = eventName === "status"
+      ? `(function(){try{window._androidSerialOpen=window._androidSerialOpen||{scale:false,analyser:false};window._androidSerialOpen[${kq}]=String(${vq}).startsWith("connected");if(typeof window.onAndroidSerialStatus==="function"){window.onAndroidSerialStatus(${kq},${vq});}}catch(e){}})();`
+      : `(function(){try{if(typeof window.onAndroidSerialData==="function"){window.onAndroidSerialData(${kq},${vq});}}catch(e){}})();`;
+    erpView.webContents.executeJavaScript(js, true).catch(() => {});
+  } catch (_e) {}
+}
+
 hwManager.on("status", (p) => {
   broadcastToShellAndHw("hw:status", p);
   broadcastToErp("hw:status", p);
+  if (p && p.kind) dispatchSerialToErpMainWorld("status", p.kind, p.status);
 });
 hwManager.on("data", (p) => {
   broadcastToShellAndHw("hw:data", p);
   broadcastToErp("hw:data", p);
+  if (p && p.kind && p.line) dispatchSerialToErpMainWorld("data", p.kind, p.line);
 });
 hwManager.on("console", (line) => {
   broadcastToShellAndHw("hw:console", line);
@@ -119,13 +134,49 @@ function layoutErpView() {
   erpView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: Math.max(200, w), height: Math.max(200, h - TOOLBAR_HEIGHT) });
 }
 
+function safeCanGoBack(wc) {
+  try {
+    if (!wc || wc.isDestroyed()) return false;
+    if (wc.navigationHistory && typeof wc.navigationHistory.canGoBack === "function") return !!wc.navigationHistory.canGoBack();
+    if (wc.navigationHistory && typeof wc.navigationHistory.canGoBack === "boolean") return wc.navigationHistory.canGoBack;
+    if (typeof wc.canGoBack === "function") return !!wc.canGoBack();
+  } catch (_e) {}
+  return false;
+}
+
+function safeCanGoForward(wc) {
+  try {
+    if (!wc || wc.isDestroyed()) return false;
+    if (wc.navigationHistory && typeof wc.navigationHistory.canGoForward === "function") return !!wc.navigationHistory.canGoForward();
+    if (wc.navigationHistory && typeof wc.navigationHistory.canGoForward === "boolean") return wc.navigationHistory.canGoForward;
+    if (typeof wc.canGoForward === "function") return !!wc.canGoForward();
+  } catch (_e) {}
+  return false;
+}
+
+function safeGoBack(wc) {
+  try {
+    if (!safeCanGoBack(wc)) return;
+    if (wc.navigationHistory && typeof wc.navigationHistory.goBack === "function") wc.navigationHistory.goBack();
+    else if (typeof wc.goBack === "function") wc.goBack();
+  } catch (_e) {}
+}
+
+function safeGoForward(wc) {
+  try {
+    if (!safeCanGoForward(wc)) return;
+    if (wc.navigationHistory && typeof wc.navigationHistory.goForward === "function") wc.navigationHistory.goForward();
+    else if (typeof wc.goForward === "function") wc.goForward();
+  } catch (_e) {}
+}
+
 function pushNavState() {
   if (!erpView || !erpView.webContents || erpView.webContents.isDestroyed()) return;
-  const nav = erpView.webContents.navigationHistory;
+  const wc = erpView.webContents;
   broadcastToShellAndHw("nav:state", {
-    canGoBack: nav ? nav.canGoBack() : false,
-    canGoForward: nav ? nav.canGoForward() : false,
-    url: erpView.webContents.getURL() || ""
+    canGoBack: safeCanGoBack(wc),
+    canGoForward: safeCanGoForward(wc),
+    url: wc.getURL() || ""
   });
 }
 
@@ -165,12 +216,21 @@ function createMainWindow() {
   erpView.webContents.setUserAgent(`${erpView.webContents.getUserAgent()} AMPS-SM-Desktop/${pkg.version}`);
   erpView.webContents.loadURL(`${baseUrl}/login`);
 
+  const syncHwStatusToErp = () => {
+    const st = hwManager.getState();
+    if (st.scale.connected) {
+      broadcastToErp("hw:status", { kind: "scale", status: st.scale.status });
+      dispatchSerialToErpMainWorld("status", "scale", st.scale.status);
+    }
+    if (st.analyser.connected) {
+      broadcastToErp("hw:status", { kind: "analyser", status: st.analyser.status });
+      dispatchSerialToErpMainWorld("status", "analyser", st.analyser.status);
+    }
+  };
   erpView.webContents.on("did-finish-load", () => {
     pushNavState();
-    // Re-sync live hardware status to newly loaded ERP page immediately!
-    const st = hwManager.getState();
-    if (st.scale.connected) broadcastToErp("hw:status", { kind: "scale", status: st.scale.status });
-    if (st.analyser.connected) broadcastToErp("hw:status", { kind: "analyser", status: st.analyser.status });
+    syncHwStatusToErp();
+    setTimeout(syncHwStatusToErp, 450);
   });
   erpView.webContents.on("did-navigate", pushNavState);
   erpView.webContents.on("did-navigate-in-page", pushNavState);
@@ -314,10 +374,10 @@ async function checkDesktopUpdates(interactive = false) {
 
 // IPC Handlers
 ipcMain.on("nav:back", () => {
-  if (erpView && erpView.webContents.navigationHistory.canGoBack()) erpView.webContents.navigationHistory.goBack();
+  if (erpView) safeGoBack(erpView.webContents);
 });
 ipcMain.on("nav:forward", () => {
-  if (erpView && erpView.webContents.navigationHistory.canGoForward()) erpView.webContents.navigationHistory.goForward();
+  if (erpView) safeGoForward(erpView.webContents);
 });
 ipcMain.on("nav:refresh", () => {
   if (erpView) erpView.webContents.reload();
