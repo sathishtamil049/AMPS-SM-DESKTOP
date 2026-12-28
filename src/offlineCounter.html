@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AMPS-SM — Offline Milk Collection Counter (SQLite)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #F5F7F6; font-family: 'Segoe UI', system-ui, sans-serif; color: #111827; font-size: 13px; }
+  .hdr {
+    background: linear-gradient(90deg, #003D32, #005344, #08745A); color: #fff;
+    padding: 12px 18px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+  }
+  .hdr h2 { margin: 0; font-size: 16px; }
+  .hdr small { color: #eaf5ea; font-size: 11.5px; }
+  .wrap { padding: 14px 16px 24px; display: grid; grid-template-columns: 390px 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 860px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background: #fff; border: 1px solid #dce7e1; border-radius: 14px; padding: 14px 16px; box-shadow: 0 2px 8px rgba(0,83,68,0.05); }
+  .card h3 { margin: 0 0 10px; color: #005344; font-size: 14.5px; }
+  .fg { margin-bottom: 9px; }
+  .fg label { display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 3px; text-transform: uppercase; }
+  input, select {
+    width: 100%; height: 38px; padding: 5px 10px; border-radius: 10px; border: 1px solid #cbd5e1;
+    font-size: 13.5px; background: #fff; color: #0f172a;
+  }
+  input:focus, select:focus { outline: none; border-color: #08745A; box-shadow: 0 0 0 3px rgba(8,116,90,0.14); }
+  .big-inp { height: 44px; font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .btn {
+    padding: 8px 14px; border-radius: 10px; border: 1px solid transparent;
+    font-size: 12.5px; font-weight: 700; cursor: pointer;
+  }
+  .btn-p { background: #005344; color: #fff; }
+  .btn-p:hover { background: #08745A; }
+  .btn-o { background: #fff; color: #005344; border-color: #99d1be; }
+  .btn-o:hover { background: #eaf5ea; }
+  .btn-d { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+  .net-bar {
+    background: #eaf5ea; border: 1.5px solid #99d1be; border-radius: 12px;
+    padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; margin: 10px 0;
+  }
+  .net-bar strong { font-size: 22px; color: #005344; }
+  .kpi-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .kpi { background: #f8fbf9; border: 1px solid #dce7e1; border-radius: 11px; padding: 8px 10px; }
+  .kpi small { display: block; font-size: 10px; font-weight: 700; color: #64748b; }
+  .kpi strong { font-size: 16px; color: #005344; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 7px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+  th { background: #eaf5ea; color: #005344; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
+  .b-pen { background: #fef3c7; color: #92400e; }
+  .b-ok { background: #eaf5ea; color: #005344; }
+  .toast {
+    position: fixed; bottom: 14px; right: 16px; background: #005344; color: #fff;
+    padding: 9px 14px; border-radius: 10px; font-weight: 700; font-size: 12.5px;
+    box-shadow: 0 8px 22px rgba(0,0,0,0.22); display: none;
+  }
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h2>⚡ Offline SQLite Milk Collection Counter</h2>
+      <small id="hdrMeta">Loading local SQLite cache...</small>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="btn btn-o" style="background:rgba(255,255,255,0.16);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="syncCatalog()">⬇ Refresh Catalog Cache</button>
+      <button class="btn btn-p" style="background:#f59e0b;color:#111827;" onclick="syncPending()">☁ Sync Pending to Server</button>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <!-- Left: Offline Milk Entry Form (Receives Live Scale & Analyzer COM Data!) -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="margin:0;">🥛 New Offline Milk Entry</h3>
+        <button class="btn btn-o" style="padding:4px 9px;font-size:11px;" onclick="sendTare()">Tare Scale</button>
+      </div>
+      <div class="grid2">
+        <div class="fg"><label>Date</label><input type="date" id="ofDate"></div>
+        <div class="fg"><label>Shift</label>
+          <select id="ofShift"><option value="AM">AM (Morning)</option><option value="PM">PM (Evening)</option></select>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="fg"><label>Member Code *</label><input id="ofCode" list="ofMemList" placeholder="Type code..." oninput="matchMember()" autofocus></div>
+        <div class="fg"><label>Member Name</label><input id="ofName" readonly style="background:#f8fafc;"></div>
+      </div>
+      <datalist id="ofMemList"></datalist>
+
+      <div class="grid3">
+        <div class="fg"><label>Litre (L) *</label><input type="number" step="0.001" id="ofQty" class="big-inp" placeholder="0.000" oninput="recalc()"></div>
+        <div class="fg"><label>FAT % *</label><input type="number" step="0.1" id="ofFat" class="big-inp" placeholder="0.0" oninput="recalc()"></div>
+        <div class="fg"><label>SNF % *</label><input type="number" step="0.1" id="ofSnf" class="big-inp" placeholder="0.0" oninput="recalc()"></div>
+      </div>
+      <div class="grid3">
+        <div class="fg"><label>Rate (₹/L)</label><input id="ofRate" readonly style="background:#f8fafc;font-weight:800;color:#005344;"></div>
+        <div class="fg"><label>CLR</label><input id="ofClr" value="0.0" readonly style="background:#f8fafc;"></div>
+        <div class="fg"><label>Water %</label><input id="ofWtr" value="0.0" readonly style="background:#f8fafc;"></div>
+      </div>
+
+      <div class="net-bar">
+        <div>
+          <div style="font-size:11px;font-weight:700;color:#475569;">NET PAYABLE</div>
+          <div id="ofRateSrc" style="font-size:10.5px;color:#08745A;">Rate Source: Local SQLite</div>
+        </div>
+        <strong id="ofGross">₹0.00</strong>
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:12px;">
+        <label style="display:inline-flex;align-items:center;gap:5px;font-weight:700;cursor:pointer;">
+          <input type="checkbox" id="ofAutoPrint" checked style="width:auto;height:auto;"> Auto Silent Print Thermal Slip
+        </label>
+      </div>
+
+      <button class="btn btn-p" style="width:100%;height:44px;font-size:14px;" onclick="saveOfflineAndPrint()">💾 Save Offline &amp; Print Slip</button>
+    </div>
+
+    <!-- Right: Cache Summary & Offline Queue -->
+    <div class="card">
+      <div class="kpi-row">
+        <div class="kpi"><small>CACHED MEMBERS</small><strong id="kMem">0</strong></div>
+        <div class="kpi"><small>RATE CELLS</small><strong id="kRate">0</strong></div>
+        <div class="kpi"><small>PENDING SYNC</small><strong id="kPen" style="color:#d97706;">0</strong></div>
+        <div class="kpi"><small>SYNCED</small><strong id="kSync" style="color:#08745A;">0</strong></div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <h3 style="margin:0;">Local Offline Queue (SQLite)</h3>
+        <button class="btn btn-o" style="padding:4px 10px;font-size:11px;" onclick="clearSynced()">Clear Synced</button>
+      </div>
+      <div style="overflow-x:auto;max-height:420px;">
+        <table>
+          <thead><tr><th>Date/Shift</th><th>Member</th><th>Qty (L)</th><th>F / S</th><th>Total (₹)</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="qBody"><tr><td colspan="7" style="color:#64748b;text-align:center;padding:20px;">No offline entries queued.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+let MEMBERS = [];
+let CURRENT_MEM = null;
+let SUMMARY = {};
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(window._tTmr);
+  window._tTmr = setTimeout(() => { t.style.display = "none"; }, 3000);
+}
+
+function initDateShift() {
+  const now = new Date();
+  document.getElementById("ofDate").value = now.toISOString().slice(0, 10);
+  document.getElementById("ofShift").value = now.getHours() < 12 ? "AM" : "PM";
+}
+
+async function refreshAll() {
+  SUMMARY = await AmpsShellApi.offlineGetSummary();
+  MEMBERS = await AmpsShellApi.offlineGetMembers();
+  document.getElementById("hdrMeta").textContent = `${SUMMARY.societyName || "AMPS-SM"} · Engine: ${(SUMMARY.engine || "sqlite").toUpperCase()} · Last Sync: ${SUMMARY.lastCatalogSync || "Not synced yet"}`;
+  document.getElementById("kMem").textContent = SUMMARY.membersCount || 0;
+  document.getElementById("kRate").textContent = SUMMARY.ratesCount || 0;
+  document.getElementById("kPen").textContent = SUMMARY.pendingCount || 0;
+  document.getElementById("kSync").textContent = SUMMARY.syncedCount || 0;
+
+  document.getElementById("ofMemList").innerHTML = MEMBERS.map((m) => `<option value="${m.mem_code}">${m.name} (${m.animal_type})</option>`).join("");
+  renderQueue(await AmpsShellApi.offlineGetQueue());
+}
+
+function matchMember() {
+  const raw = (document.getElementById("ofCode").value || "").trim().toLowerCase().replace(/^0+/, "");
+  const m = MEMBERS.find((x) => {
+    const c = String(x.mem_code || "").trim().toLowerCase();
+    return c === raw || c.replace(/^0+/, "") === raw;
+  });
+  CURRENT_MEM = m || null;
+  document.getElementById("ofName").value = m ? `${m.name} (${m.animal_type})` : "";
+  recalc();
+}
+
+async function recalc() {
+  const qty = parseFloat(document.getElementById("ofQty").value) || 0;
+  const fat = parseFloat(document.getElementById("ofFat").value) || 0;
+  const snf = parseFloat(document.getElementById("ofSnf").value) || 0;
+  const ani = CURRENT_MEM ? CURRENT_MEM.animal_type : "Cow";
+  const inc = CURRENT_MEM ? Number(CURRENT_MEM.incentive_per_ltr || 0) : 0;
+  if (fat > 0 && snf > 0) {
+    const res = await AmpsShellApi.offlineLookupRate(ani, fat, snf);
+    const r = Number(res.rate || 0);
+    document.getElementById("ofRate").value = r.toFixed(2);
+    document.getElementById("ofRateSrc").textContent = `Source: ${res.source}${inc > 0 ? " + Inc ₹" + inc.toFixed(2) : ""}`;
+    const gross = qty * (r + inc);
+    document.getElementById("ofGross").textContent = "₹" + gross.toFixed(2);
+  } else {
+    document.getElementById("ofRate").value = "0.00";
+    document.getElementById("ofGross").textContent = "₹0.00";
+  }
+}
+
+async function saveOfflineAndPrint() {
+  const code = (document.getElementById("ofCode").value || "").trim();
+  const qty = parseFloat(document.getElementById("ofQty").value) || 0;
+  const fat = parseFloat(document.getElementById("ofFat").value) || 0;
+  const snf = parseFloat(document.getElementById("ofSnf").value) || 0;
+  const rate = parseFloat(document.getElementById("ofRate").value) || 0;
+  if (!code || qty <= 0 || fat <= 0 || snf <= 0) {
+    toast("Enter Member Code, Qty, FAT and SNF.");
+    return;
+  }
+  const res = await AmpsShellApi.offlineAddEntry({
+    proc_date: document.getElementById("ofDate").value,
+    shift: document.getElementById("ofShift").value,
+    mem_code: CURRENT_MEM ? CURRENT_MEM.mem_code : code,
+    member_name: CURRENT_MEM ? CURRENT_MEM.name : `Member #${code}`,
+    animal_type: CURRENT_MEM ? CURRENT_MEM.animal_type : "Cow",
+    incentive_per_ltr: CURRENT_MEM ? Number(CURRENT_MEM.incentive_per_ltr || 0) : 0,
+    qty_ltr: qty,
+    fat,
+    snf,
+    lr_val: parseFloat(document.getElementById("ofClr").value) || 0,
+    water_pct: parseFloat(document.getElementById("ofWtr").value) || 0,
+    rate_per_ltr: rate,
+    autoPrint: document.getElementById("ofAutoPrint").checked
+  });
+  if (res && res.ok) {
+    toast(`Saved OFFLINE (#${res.row.mem_code} · ₹${res.row.gross_amount.toFixed(2)})`);
+    document.getElementById("ofCode").value = "";
+    document.getElementById("ofName").value = "";
+    document.getElementById("ofQty").value = "";
+    document.getElementById("ofFat").value = "";
+    document.getElementById("ofSnf").value = "";
+    document.getElementById("ofClr").value = "0.0";
+    document.getElementById("ofWtr").value = "0.0";
+    CURRENT_MEM = null;
+    recalc();
+    document.getElementById("ofCode").focus();
+    refreshAll();
+  } else {
+    toast("Save failed: " + (res && res.error ? res.error : "unknown"));
+  }
+}
+
+function renderQueue(rows) {
+  const tb = document.getElementById("qBody");
+  if (!rows || !rows.length) {
+    tb.innerHTML = '<tr><td colspan="7" style="color:#64748b;text-align:center;padding:20px;">No offline entries queued.</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map((r) => `
+    <tr>
+      <td>${r.proc_date}<br><small>${r.shift}</small></td>
+      <td><strong>#${r.mem_code}</strong> ${r.member_name}</td>
+      <td>${Number(r.qty_ltr).toFixed(3)}</td>
+      <td>${Number(r.fat).toFixed(1)} / ${Number(r.snf).toFixed(1)}</td>
+      <td><strong>₹${Number(r.gross_amount).toFixed(2)}</strong></td>
+      <td><span class="badge ${r.synced ? "b-ok" : "b-pen"}">${r.synced ? "SYNCED" : "PENDING"}</span></td>
+      <td style="white-space:nowrap;">
+        <button class="btn btn-o" style="padding:3px 7px;font-size:11px;" onclick="reprintRow('${r.uuid}')">🖨</button>
+        <button class="btn btn-d" style="padding:3px 7px;font-size:11px;" onclick="delRow('${r.uuid}')">×</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+async function reprintRow(uuid) {
+  await AmpsShellApi.offlineReprint(uuid);
+  toast("Sent offline slip to PrintHost!");
+}
+async function delRow(uuid) {
+  await AmpsShellApi.offlineDelete(uuid);
+  refreshAll();
+}
+async function clearSynced() {
+  await AmpsShellApi.offlineClearSynced();
+  refreshAll();
+}
+async function syncCatalog() {
+  toast("Syncing members & rate chart from live ERP...");
+  const r = await AmpsShellApi.offlineSyncCatalog();
+  toast(r.ok ? `Cached ${r.summary.membersCount} members & ${r.summary.ratesCount} rate cells!` : `Sync failed: ${r.error}`);
+  refreshAll();
+}
+async function syncPending() {
+  toast("Uploading pending offline entries to server...");
+  const r = await AmpsShellApi.offlineSyncPending();
+  toast(r.ok ? (r.message || "Synced!") : `Sync failed: ${r.error}`);
+  refreshAll();
+}
+async function sendTare() {
+  await AmpsShellApi.sendHwCmd("scale", "T\r\n");
+  toast("Tare sent to scale.");
+}
+
+// Receive live Scale & Analyzer readings directly into the Offline Counter!
+AmpsShellApi.onHardwareData((p) => {
+  if (!p) return;
+  if (p.kind === "scale" && p.parsed && p.parsed.weight) {
+    document.getElementById("ofQty").value = p.parsed.weight;
+    recalc();
+  } else if (p.kind === "analyser" && p.parsed && !p.parsed.waiting) {
+    document.getElementById("ofFat").value = Number(p.parsed.fat || 0).toFixed(2);
+    document.getElementById("ofSnf").value = Number(p.parsed.snf || 0).toFixed(2);
+    document.getElementById("ofClr").value = Number(p.parsed.clr || 0).toFixed(1);
+    document.getElementById("ofWtr").value = Number(p.parsed.water || 0).toFixed(1);
+    recalc();
+  }
+});
+
+initDateShift();
+refreshAll();
+</script>
+</body>
+</html>

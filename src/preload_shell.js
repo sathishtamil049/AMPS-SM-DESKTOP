@@ -35,5 +35,26 @@ contextBridge.exposeInMainWorld("AmpsShellApi", {
   onHardwareData: (cb) => ipcRenderer.on("hw:data", (_e, p) => cb(p)),
   onPrintHostStatus: (cb) => ipcRenderer.on("print:status", (_e, p) => cb(p)),
   onNavState: (cb) => ipcRenderer.on("nav:state", (_e, p) => cb(p)),
-  onSwitchTab: (cb) => ipcRenderer.on("hw:switch-tab", (_e, tab) => cb(tab))
+  onSwitchTab: (cb) => ipcRenderer.on("hw:switch-tab", (_e, tab) => cb(tab)),
+
+  // Stage 2: Offline SQLite Counter & Sync
+  openOfflineWindow: () => ipcRenderer.send("ui:open-offline-window"),
+  offlineGetSummary: () => ipcRenderer.invoke("offline:summary"),
+  offlineGetMembers: () => ipcRenderer.invoke("offline:members"),
+  offlineLookupRate: (animal, fat, snf) => ipcRenderer.invoke("offline:rate", { animal, fat, snf }),
+  offlineAddEntry: (entry) => ipcRenderer.invoke("offline:add", entry),
+  offlineGetQueue: () => ipcRenderer.invoke("offline:queue"),
+  offlineDelete: (uuid) => ipcRenderer.invoke("offline:delete", uuid),
+  offlineClearSynced: () => ipcRenderer.invoke("offline:clear-synced"),
+  offlineReprint: (uuid) => ipcRenderer.invoke("offline:reprint", uuid),
+  offlineSyncCatalog: () => ipcRenderer.invoke("offline:sync-catalog"),
+  offlineSyncPending: () => ipcRenderer.invoke("offline:sync-pending"),
+  onOfflineSummary: (cb) => ipcRenderer.on("offline:summary", (_e, p) => cb(p)),
+
+  // Stage 2: Local 4-Digit Counter PIN Lock
+  lockNow: () => ipcRenderer.invoke("lock:now"),
+  unlockWithPin: (pin) => ipcRenderer.invoke("lock:unlock", pin),
+  setLockPin: (pin) => ipcRenderer.invoke("lock:set-pin", pin),
+  getLockState: () => ipcRenderer.invoke("lock:state"),
+  onLockState: (cb) => ipcRenderer.on("lock:state", (_e, p) => cb(p))
 });

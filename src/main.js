@@ -3,8 +3,11 @@ const fs = require("fs");
 const https = require("https");
 const http = require("http");
 const { app, BrowserWindow, WebContentsView, ipcMain, Menu, Tray, shell, dialog, nativeImage } = require("electron");
+const crypto = require("crypto");
+const { powerMonitor } = require("electron");
 const { HardwareManager } = require("./hardwareManager");
 const { PrintHostService } = require("./printHost");
+const { OfflineStore } = require("./offlineStore");
 const pkg = require("../package.json");
 
 const DEFAULT_SERVER_URL = "https://aavin.smitpark.co.in";
@@ -18,6 +21,9 @@ if (!gotLock) {
 let mainWindow = null;
 let erpView = null;
 let hwWindow = null;
+let offlineWindow = null;
+let offlineStore = null;
+let isCounterLocked = false;
 let tray = null;
 let isQuitting = false;
 let currentZoom = 0;
@@ -49,7 +55,9 @@ function defaultConfig() {
     fontScale2Inch: 11.5,
     fontScale4Inch: 12.5,
     a4Printer: "",
-    silentPrint: true
+    silentPrint: true,
+    lockPinHash: "",
+    idleLockMinutes: 0
   };
 }
 
@@ -92,6 +100,9 @@ function broadcastToShellAndHw(channel, payload) {
   try {
     if (hwWindow && !hwWindow.isDestroyed()) hwWindow.webContents.send(channel, payload);
   } catch (_e) {}
+  try {
+    if (offlineWindow && !offlineWindow.isDestroyed()) offlineWindow.webContents.send(channel, payload);
+  } catch (_e) {}
 }
 
 function broadcastToErp(channel, payload) {
@@ -130,6 +141,10 @@ hwManager.on("console", (line) => {
 
 function layoutErpView() {
   if (!mainWindow || mainWindow.isDestroyed() || !erpView) return;
+  if (isCounterLocked) {
+    erpView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: 0, height: 0 });
+    return;
+  }
   const [w, h] = mainWindow.getContentSize();
   erpView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: Math.max(200, w), height: Math.max(200, h - TOOLBAR_HEIGHT) });
 }
@@ -231,6 +246,10 @@ function createMainWindow() {
     pushNavState();
     syncHwStatusToErp();
     setTimeout(syncHwStatusToErp, 450);
+    const curU = (erpView.webContents.getURL() || "").toLowerCase();
+    if (curU.includes("/procurement") || curU.includes("/dashboard") || curU.includes("/members")) {
+      setTimeout(() => syncOfflineCatalogFromErp().catch(() => {}), 1500);
+    }
   });
   erpView.webContents.on("did-navigate", pushNavState);
   erpView.webContents.on("did-navigate-in-page", pushNavState);
@@ -446,12 +465,244 @@ app.on("second-instance", () => {
   }
 });
 
-app.whenReady().then(() => {
+
+// ============================================================================
+// STAGE 2: 4-DIGIT PBKDF2 COUNTER LOCK + OFFLINE SQLITE SYNC & COUNTER WINDOW
+// ============================================================================
+function hashDesktopPin(pin) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const dk = crypto.pbkdf2Sync(String(pin), salt, 100000, 32, "sha256").toString("hex");
+  return `pbkdf2$${salt}$${dk}`;
+}
+
+function verifyDesktopPin(pin, stored) {
+  const parts = String(stored || "").split("$");
+  if (parts.length !== 3 || parts[0] !== "pbkdf2") return false;
+  const dk = crypto.pbkdf2Sync(String(pin), parts[1], 100000, 32, "sha256").toString("hex");
+  try {
+    return crypto.timingSafeEqual(Buffer.from(dk, "hex"), Buffer.from(parts[2], "hex"));
+  } catch (_e) {
+    return false;
+  }
+}
+
+function setCounterLocked(locked) {
+  isCounterLocked = !!locked;
+  layoutErpView();
+  broadcastToShellAndHw("lock:state", { locked: isCounterLocked, pinEnabled: !!getConfig().lockPinHash });
+}
+
+function openOfflineCounterWindow() {
+  if (offlineWindow && !offlineWindow.isDestroyed()) {
+    offlineWindow.show();
+    offlineWindow.focus();
+    return;
+  }
+  const iconPath = path.join(__dirname, "..", "assets", "icon.png");
+  offlineWindow = new BrowserWindow({
+    width: 1020,
+    height: 680,
+    minWidth: 740,
+    minHeight: 540,
+    parent: mainWindow || undefined,
+    title: "AMPS-SM — Offline SQLite Milk Collection Counter",
+    icon: iconPath,
+    autoHideMenuBar: true,
+    backgroundColor: "#F5F7F6",
+    webPreferences: {
+      preload: path.join(__dirname, "preload_shell.js"),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  offlineWindow.loadFile(path.join(__dirname, "offlineCounter.html"));
+  offlineWindow.on("closed", () => { offlineWindow = null; });
+}
+
+async function syncOfflineCatalogFromErp() {
+  if (!offlineStore || !erpView || !erpView.webContents || erpView.webContents.isDestroyed()) {
+    return { ok: false, error: "ERP view not ready." };
+  }
+  const res = await erpView.webContents.executeJavaScript(`(async function(){
+    try {
+      const r1 = await fetch("/api/members/list", { credentials: "same-origin" });
+      if (!r1.ok) return { ok: false, error: "Sign in to ERP first (HTTP " + r1.status + ")" };
+      const d1 = await r1.json();
+      const r2 = await fetch("/api/rate-matrix", { credentials: "same-origin" });
+      const d2 = r2.ok ? await r2.json() : {};
+      const brandEl = document.querySelector(".brand-name");
+      return {
+        ok: true,
+        members: d1.members || [],
+        rates: d2.rates || [],
+        slabs: d2.slabs || [],
+        rateMode: d2.rate_mode || "matrix_table",
+        tsFactor: d2.default_ts_factor || 3.40,
+        societyName: brandEl ? brandEl.textContent.trim() : ""
+      };
+    } catch (e) { return { ok: false, error: e.message }; }
+  })();`, true);
+  if (!res || !res.ok) return res || { ok: false, error: "Catalog sync failed." };
+  const summary = offlineStore.saveCatalog(res);
+  broadcastToShellAndHw("offline:summary", summary);
+  return { ok: true, summary };
+}
+
+async function syncOfflinePendingToErp() {
+  if (!offlineStore || !erpView || !erpView.webContents || erpView.webContents.isDestroyed()) {
+    return { ok: false, error: "ERP view not ready." };
+  }
+  const pending = offlineStore.getQueue(false);
+  if (!pending.length) return { ok: true, synced: 0, message: "No pending offline entries." };
+  const payload = JSON.stringify({ items: pending });
+  const res = await erpView.webContents.executeJavaScript(`(async function(){
+    try {
+      const meta = document.querySelector('meta[name="csrf-token"]');
+      const tok = meta ? meta.getAttribute("content") : "";
+      const r = await fetch("/api/procurement/sync-batch", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": tok },
+        body: ${JSON.stringify(payload)}
+      });
+      const d = await r.json();
+      return d;
+    } catch (e) { return { ok: false, error: e.message }; }
+  })();`, true);
+  if (res && res.ok) {
+    offlineStore.markSynced(pending.map((x) => x.uuid));
+    const sum = offlineStore.getSummary();
+    broadcastToShellAndHw("offline:summary", sum);
+    return Object.assign({}, res, { summary: sum });
+  }
+  return res || { ok: false, error: "Sync failed (offline or not signed in)." };
+}
+
+function buildCompactOfflineReceiptText(row, societyName, widthMode) {
+  const is2 = String(widthMode || "2inch").includes("2");
+  const cols = is2 ? 32 : 46;
+  const rule = "-".repeat(cols);
+  const pair = (l, r) => {
+    const gap = cols - l.length - r.length;
+    return gap >= 1 ? (l + " ".repeat(gap) + r).slice(0, cols) : `${l} ${r}`.slice(0, cols);
+  };
+  return [
+    String(societyName || "VRPD-19 KOOVADU MPCS").slice(0, cols),
+    "MILK PROCUREMENT RECEIPT (OFFLINE)",
+    rule,
+    pair(`DATE:${row.proc_date}`, `SHIFT:${row.shift}`),
+    `#${row.mem_code} ${row.member_name}`.slice(0, cols),
+    rule,
+    pair(`QTY:${Number(row.qty_ltr).toFixed(3)}L`, `FAT:${Number(row.fat).toFixed(1)}%`),
+    pair(`RATE:${Number(row.rate_per_ltr).toFixed(2)}`, `SNF:${Number(row.snf).toFixed(1)}%`),
+    rule,
+    pair("NET TOTAL", `Rs.${Number(row.gross_amount).toFixed(2)}`),
+    rule,
+    pair("MODE:OFFLINE", "Operator")
+  ].join("\n");
+}
+
+ipcMain.on("ui:open-offline-window", () => openOfflineCounterWindow());
+ipcMain.handle("offline:summary", () => (offlineStore ? offlineStore.getSummary() : {}));
+ipcMain.handle("offline:members", () => (offlineStore ? offlineStore.getMembers() : []));
+ipcMain.handle("offline:rate", (_ev, p) => (offlineStore ? offlineStore.lookupRate(p.animal, p.fat, p.snf) : { rate: 0, source: "none" }));
+ipcMain.handle("offline:queue", () => (offlineStore ? offlineStore.getQueue(true) : []));
+ipcMain.handle("offline:delete", (_ev, uuid) => {
+  if (offlineStore) {
+    offlineStore.deleteQueueEntry(uuid);
+    broadcastToShellAndHw("offline:summary", offlineStore.getSummary());
+  }
+  return { ok: true };
+});
+ipcMain.handle("offline:clear-synced", () => {
+  if (offlineStore) {
+    offlineStore.clearSynced();
+    broadcastToShellAndHw("offline:summary", offlineStore.getSummary());
+  }
+  return { ok: true };
+});
+ipcMain.handle("offline:add", async (_ev, entry) => {
+  if (!offlineStore) return { ok: false, error: "Offline DB not ready" };
+  const row = offlineStore.addOfflineEntry(entry || {});
+  const sum = offlineStore.getSummary();
+  broadcastToShellAndHw("offline:summary", sum);
+  if (entry && entry.autoPrint) {
+    const w = getConfig().thermalWidth || "2inch";
+    const txt = buildCompactOfflineReceiptText(row, sum.societyName, w);
+    printHost.printThermalText(w, `Offline #${row.mem_code}`, txt).catch(() => {});
+  }
+  return { ok: true, row, summary: sum };
+});
+ipcMain.handle("offline:reprint", async (_ev, uuid) => {
+  if (!offlineStore) return { ok: false };
+  const row = offlineStore.getQueue(true).find((x) => x.uuid === uuid);
+  if (!row) return { ok: false, error: "Entry not found" };
+  const w = getConfig().thermalWidth || "2inch";
+  const txt = buildCompactOfflineReceiptText(row, offlineStore.getSummary().societyName, w);
+  return printHost.printThermalText(w, `Offline #${row.mem_code}`, txt);
+});
+ipcMain.handle("offline:sync-catalog", () => syncOfflineCatalogFromErp());
+ipcMain.handle("offline:sync-pending", () => syncOfflinePendingToErp());
+
+ipcMain.handle("lock:state", () => ({ locked: isCounterLocked, pinEnabled: !!getConfig().lockPinHash }));
+ipcMain.handle("lock:set-pin", (_ev, rawPin) => {
+  const clean = String(rawPin || "").replace(/\D+/g, "");
+  const cfg = getConfig();
+  if (!clean) {
+    cfg.lockPinHash = "";
+    saveConfig(cfg);
+    setCounterLocked(false);
+    return { ok: true, pinEnabled: false };
+  }
+  if (clean.length !== 4) return { ok: false, error: "PIN must be exactly 4 digits." };
+  cfg.lockPinHash = hashDesktopPin(clean);
+  saveConfig(cfg);
+  broadcastToShellAndHw("lock:state", { locked: isCounterLocked, pinEnabled: true });
+  return { ok: true, pinEnabled: true };
+});
+ipcMain.handle("lock:now", () => {
+  const cfg = getConfig();
+  if (!cfg.lockPinHash) return { ok: false, needSetup: true, error: "Set a 4-digit Counter PIN in Desktop Settings first." };
+  setCounterLocked(true);
+  return { ok: true };
+});
+ipcMain.handle("lock:unlock", (_ev, pin) => {
+  const cfg = getConfig();
+  if (!cfg.lockPinHash || verifyDesktopPin(pin, cfg.lockPinHash)) {
+    setCounterLocked(false);
+    return { ok: true };
+  }
+  return { ok: false, error: "Incorrect 4-digit PIN. Try again." };
+});
+
+
+app.whenReady().then(async () => {
+  offlineStore = new OfflineStore(app.getPath("userData"));
+  await offlineStore.init();
   createMainWindow();
   createTray();
   printHost.startHttpServer(hwManager);
   setTimeout(() => hwManager.autoConnectSaved(), 1200);
   setTimeout(() => checkDesktopUpdates(false), 5000);
+
+  // Background auto-sync of pending offline entries every 45s & idle lock monitor every 15s
+  setInterval(() => {
+    if (offlineStore && offlineStore.getSummary().pendingCount > 0) {
+      syncOfflinePendingToErp().catch(() => {});
+    }
+  }, 45000);
+  setInterval(() => {
+    try {
+      const cfg = getConfig();
+      const idleMins = Number(cfg.idleLockMinutes || 0);
+      if (idleMins > 0 && cfg.lockPinHash && !isCounterLocked) {
+        const idleSec = powerMonitor.getSystemIdleTime();
+        if (idleSec >= idleMins * 60) {
+          setCounterLocked(true);
+        }
+      }
+    } catch (_e) {}
+  }, 15000);
 });
 
 app.on("before-quit", async () => {

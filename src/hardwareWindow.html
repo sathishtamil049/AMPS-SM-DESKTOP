@@ -227,6 +227,30 @@
           <button class="btn btn-o" onclick="AmpsShellApi.checkUpdates()">⬆ Check for Windows Updates</button>
         </div>
       </div>
+
+      <div class="card">
+        <h3>🔒 Local 4-Digit Counter Lock PIN &amp; Idle Auto-Lock</h3>
+        <p style="margin:0 0 10px;color:#475569;font-size:12px;">Lock the desktop counter between shifts without signing out or disconnecting COM Scale / Analyzer / PrintHost.</p>
+        <div class="grid2">
+          <div class="fg"><label>Set / Change 4-Digit PIN</label><input id="cfgPinNew" type="password" maxlength="4" inputmode="numeric" placeholder="Enter 4 digits"></div>
+          <div class="fg"><label>Idle Auto-Lock Timeout</label>
+            <select id="cfgIdleLock">
+              <option value="0">Off (Manual Lock Only)</option>
+              <option value="2">2 Minutes</option>
+              <option value="5">5 Minutes</option>
+              <option value="10">10 Minutes</option>
+              <option value="15">15 Minutes</option>
+              <option value="30">30 Minutes</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-p" onclick="saveLockPinCfg()">Save 4-Digit PIN</button>
+          <button class="btn btn-o" onclick="AmpsShellApi.lockNow()">🔒 Lock Now</button>
+          <button class="btn btn-d" onclick="disableLockPinCfg()">Disable PIN Lock</button>
+          <span id="pinStatusBadge" class="badge b-err" style="margin-left:auto;">PIN Not Set</span>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -338,6 +362,13 @@ async function refreshAll() {
   document.getElementById("cfgUrl").value = CFG.serverUrl || "https://aavin.smitpark.co.in";
   document.getElementById("cfgAutoConn").checked = !!CFG.autoConnectHardware;
   document.getElementById("cfgTray").checked = !!CFG.minimizeToTray;
+  if (document.getElementById("cfgIdleLock")) document.getElementById("cfgIdleLock").value = String(CFG.idleLockMinutes || 0);
+  const ls = await AmpsShellApi.getLockState();
+  const pb = document.getElementById("pinStatusBadge");
+  if (pb) {
+    pb.textContent = ls.pinEnabled ? "✓ 4-Digit PIN Active" : "PIN Not Set";
+    pb.className = "badge " + (ls.pinEnabled ? "b-ok" : "b-err");
+  }
 
   renderStatus(await AmpsShellApi.getHardwareState());
   renderPrintHost(await AmpsShellApi.getPrintHostStatus());
@@ -421,9 +452,29 @@ async function saveDesktopCfg() {
   await AmpsShellApi.saveConfig({
     serverUrl: document.getElementById("cfgUrl").value.trim(),
     autoConnectHardware: document.getElementById("cfgAutoConn").checked,
-    minimizeToTray: document.getElementById("cfgTray").checked
+    minimizeToTray: document.getElementById("cfgTray").checked,
+    idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0)
   });
   toast("Desktop settings saved! Restart app if Server URL changed.");
+}
+
+async function saveLockPinCfg() {
+  const p = (document.getElementById("cfgPinNew").value || "").replace(/\D+/g, "");
+  await AmpsShellApi.saveConfig({ idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0) });
+  if (p.length !== 4) {
+    toast("Enter exactly 4 numeric digits for Counter PIN.");
+    return;
+  }
+  const r = await AmpsShellApi.setLockPin(p);
+  document.getElementById("cfgPinNew").value = "";
+  toast(r.ok ? "4-Digit Counter PIN saved!" : (r.error || "Failed"));
+  refreshAll();
+}
+
+async function disableLockPinCfg() {
+  await AmpsShellApi.setLockPin("");
+  toast("Counter PIN lock disabled.");
+  refreshAll();
 }
 
 AmpsShellApi.onHardwareStatus(async () => renderStatus(await AmpsShellApi.getHardwareState()));
