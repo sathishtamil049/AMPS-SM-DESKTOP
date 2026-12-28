@@ -9,9 +9,9 @@
   "scripts": {
     "start": "electron .",
     "postinstall": "electron-builder install-app-deps",
-    "dist": "electron-builder --win nsis portable --x64",
-    "dist:nsis": "electron-builder --win nsis --x64",
-    "dist:portable": "electron-builder --win portable --x64"
+    "dist": "electron-builder --win nsis portable --x64 --publish never",
+    "dist:nsis": "electron-builder --win nsis --x64 --publish never",
+    "dist:portable": "electron-builder --win portable --x64 --publish never"
   },
   "dependencies": {
     "serialport": "^12.0.0"
@@ -64,6 +64,7 @@
     },
     "portable": {
       "artifactName": "AMPS_SM_Desktop_Portable_v${version}.exe"
-    }
+    },
+    "publish": null
   }
 }

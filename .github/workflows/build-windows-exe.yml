@@ -24,7 +24,7 @@ jobs:
       - name: Build Windows NSIS Setup & Portable EXE
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
-        run: npm run dist
+        run: npx electron-builder --win nsis portable --x64 --publish never
 
       - name: Generate SHA-256 Checksums & Summary
         shell: pwsh
