@@ -7,8 +7,7 @@ let serialLoadError = "";
 try {
   const sp = require("serialport");
   SerialPort = sp.SerialPort || sp;
-  const rp = require("@serialport/parser-readline");
-  ReadlineParser = rp.ReadlineParser;
+  ReadlineParser = sp.ReadlineParser || require("@serialport/parser-readline").ReadlineParser;
 } catch (err) {
   serialLoadError = err && err.message ? err.message : String(err);
 }

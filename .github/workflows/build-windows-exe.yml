@@ -17,12 +17,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Install dependencies & rebuild native serialport for Electron
         run: npm install
 
       - name: Build Windows NSIS Setup & Portable EXE
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
         run: npm run dist
 
       - name: Generate SHA-256 Checksums & Summary
@@ -33,7 +34,7 @@ jobs:
           foreach ($f in $files) {
             $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
             $mb = [math]::Round($f.Length / 1MB, 2)
-            "- **$($f.Name)** ($mb MB) — SHA-256: ``$hash``" >> $env:GITHUB_STEP_SUMMARY
+            ('- **{0}** ({1} MB) — SHA-256: `{2}`' -f $f.Name, $mb, $hash) >> $env:GITHUB_STEP_SUMMARY
           }
 
       - name: Upload Windows EXE Artifacts
