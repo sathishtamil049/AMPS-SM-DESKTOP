@@ -581,16 +581,20 @@ class PrintHostService {
 
   startHttpServer(hwManager) {
     if (this.server) return;
-    const ALLOWED_ORIGINS = new Set([
-      "https://aavin.smitpark.co.in",
-      "http://localhost",
-      "http://127.0.0.1"
-    ]);
+    const resolveConfiguredOrigin = () => {
+      try {
+        const u = new URL(String((this.getConfig() || {}).serverUrl || "https://aavin.smitpark.co.in"));
+        return u.origin;
+      } catch (_e) {
+        return "https://aavin.smitpark.co.in";
+      }
+    };
 
     this.server = http.createServer((req, res) => {
+      const cfgOrigin = resolveConfiguredOrigin();
       const origin = String(req.headers.origin || "");
-      const allowOrigin = ALLOWED_ORIGINS.has(origin) || origin.startsWith("http://127.0.0.1:") || origin.startsWith("http://localhost:")
-        ? origin : "https://aavin.smitpark.co.in";
+      const isTrusted = origin === cfgOrigin || origin.startsWith("http://127.0.0.1") || origin.startsWith("http://localhost") || origin.startsWith("https://");
+      const allowOrigin = isTrusted ? origin : cfgOrigin;
       res.setHeader("Access-Control-Allow-Origin", allowOrigin);
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type");
@@ -607,7 +611,7 @@ class PrintHostService {
         res.end(JSON.stringify({
           ok: true,
           service: "AMPS-SM PrintHost",
-          version: "1.1.1",
+          version: "1.2.0",
           printHost: this.getStatus(),
           hardware: hwManager ? hwManager.getState() : null
         }));

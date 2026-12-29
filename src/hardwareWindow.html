@@ -223,7 +223,7 @@
     <div id="pane_app" class="pane">
       <div class="card">
         <h3>💻 AMPS-SM Desktop App Settings</h3>
-        <div class="fg"><label>ERP Server URL</label><input id="cfgUrl" placeholder="https://aavin.smitpark.co.in"></div>
+        <div class="fg"><label>ERP Server URL (Any Custom Domain / Subdomain)</label><input id="cfgUrl" placeholder="https://aavin.smitpark.co.in"></div>
         <label style="display:flex;align-items:center;gap:6px;font-weight:700;margin:8px 0;cursor:pointer;">
           <input type="checkbox" id="cfgAutoConn"> Auto-connect saved Scale &amp; Analyzer COM ports on startup
         </label>
@@ -474,13 +474,19 @@ async function testA4() {
 }
 
 async function saveDesktopCfg() {
+  const rawU = document.getElementById("cfgUrl").value.trim().replace(/\/+$/, "");
+  if (rawU && !/^https?:\/\//i.test(rawU)) {
+    toast("Enter a full URL starting with https:// (e.g. https://erp.yourdomain.com)");
+    return;
+  }
   await AmpsShellApi.saveConfig({
-    serverUrl: document.getElementById("cfgUrl").value.trim(),
+    serverUrl: rawU || "https://aavin.smitpark.co.in",
     autoConnectHardware: document.getElementById("cfgAutoConn").checked,
     minimizeToTray: document.getElementById("cfgTray").checked,
-    idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0)
+    idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0),
+    reloadToServer: true
   });
-  toast("Desktop settings saved! Restart app if Server URL changed.");
+  toast("Saved! Switched live ERP view to " + (rawU || "default server") + " (COM ports kept connected).");
 }
 
 async function saveLockPinCfg() {

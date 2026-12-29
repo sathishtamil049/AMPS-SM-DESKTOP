@@ -416,8 +416,15 @@ ipcMain.on("hw:open-picker", () => openHardwareWindow("devices"));
 
 ipcMain.handle("cfg:get", () => getConfig());
 ipcMain.handle("cfg:save", (_ev, partial) => {
+  const prevUrl = String(getConfig().serverUrl || "").replace(/\/+$/, "");
   const updated = saveConfig(Object.assign({}, getConfig(), partial || {}));
   broadcastToShellAndHw("print:status", printHost.getStatus());
+  const nextUrl = String(updated.serverUrl || "").replace(/\/+$/, "");
+  if (partial && partial.reloadToServer && nextUrl && erpView && erpView.webContents && !erpView.webContents.isDestroyed()) {
+    erpView.webContents.loadURL(`${nextUrl}/login`);
+  } else if (nextUrl && nextUrl !== prevUrl && erpView && erpView.webContents && !erpView.webContents.isDestroyed()) {
+    erpView.webContents.loadURL(`${nextUrl}/login`);
+  }
   return updated;
 });
 ipcMain.handle("hw:presets", () => hwManager.getPresets());
