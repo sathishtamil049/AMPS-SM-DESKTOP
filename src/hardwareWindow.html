@@ -104,8 +104,13 @@
           <div class="fg"><label>Baud Rate</label><select id="anBaud"></select></div>
         </div>
         <div class="fg"><label>Analyzer Protocol / Brand</label><select id="anPreset" onchange="saveHwPrefs()"></select></div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;margin:2px 0 9px;cursor:pointer;font-size:12px;">
+          <input type="checkbox" id="anIgnoreRep" checked onchange="saveHwPrefs()"> Continuous Mode Anti-Echo (ignore repeated old test value after Save until new test finishes)
+        </label>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-p" onclick="connectKind('analyser')">Connect Analyzer</button>
+          <button class="btn btn-o" onclick="armNextTest()" title="Flush COM buffer and wait for next milk sample">🔄 Next Sample (Flush COM)</button>
+          <button class="btn btn-o" onclick="acceptNextTest()" title="Accept next frame even if identical to previous sample">✓ Accept Identical</button>
           <button class="btn btn-d" onclick="disconnectKind('analyser')">Disconnect</button>
         </div>
       </div>
@@ -167,7 +172,9 @@
           </div>
           <div class="fg"><label>Thermal Print Engine</label>
             <select id="prEngine">
-              <option value="win_gdi">Windows Native GDI (Best for Everycom / POS-58)</option>
+              <option value="auto_smart">Auto Smart (Raw ESC/POS English + Auto-Paginate GDI Tamil)</option>
+              <option value="raw_escpos">Raw ESC/POS Direct (Fastest, Unlimited Rows)</option>
+              <option value="win_gdi">Windows Native GDI (Auto-Paginating)</option>
               <option value="chromium">Electron Chromium Spooler</option>
             </select>
           </div>
@@ -183,6 +190,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-p" onclick="savePrinterCfg()">Save Printer Settings</button>
           <button class="btn btn-o" onclick="testThermal('2inch')">🖨 Test 2" Slip</button>
+          <button class="btn btn-o" onclick="testShift('2inch')">📋 Test 2" 7-Row Shift</button>
           <button class="btn btn-o" onclick="testThermal('4inch')">🖨 Test 4" Slip</button>
           <button class="btn btn-o" onclick="testA4()">📄 Test A4 Print</button>
         </div>
@@ -354,7 +362,8 @@ async function refreshAll() {
   document.getElementById("prThermal").value = CFG.thermalPrinter || "";
   document.getElementById("prA4").value = CFG.a4Printer || "";
   document.getElementById("prWidth").value = CFG.thermalWidth || "2inch";
-  document.getElementById("prEngine").value = CFG.thermalPrintEngine || "win_gdi";
+  document.getElementById("prEngine").value = CFG.thermalPrintEngine || "auto_smart";
+  if (document.getElementById("anIgnoreRep")) document.getElementById("anIgnoreRep").checked = (CFG.analyserIgnoreRepeats !== false);
   document.getElementById("prFont2").value = CFG.fontScale2Inch || 11.5;
   document.getElementById("prFont4").value = CFG.fontScale4Inch || 12.5;
   document.getElementById("prSilent").checked = CFG.silentPrint !== false;
@@ -376,8 +385,24 @@ async function refreshAll() {
 
 async function saveHwPrefs() {
   const key = document.getElementById("anPreset").value;
-  await AmpsShellApi.saveConfig({ analyserPreset: key });
-  toast("Analyzer preset saved.");
+  const ig = document.getElementById("anIgnoreRep") ? document.getElementById("anIgnoreRep").checked : true;
+  await AmpsShellApi.saveConfig({ analyserPreset: key, analyserIgnoreRepeats: ig });
+  toast("Analyzer settings saved.");
+}
+async function armNextTest() {
+  await AmpsShellApi.armNextSample();
+  renderStatus(await AmpsShellApi.getHardwareState());
+  toast("COM buffer flushed — ready for next milk sample!");
+}
+async function acceptNextTest() {
+  await AmpsShellApi.acceptNextSample();
+  renderStatus(await AmpsShellApi.getHardwareState());
+  toast("Accepting next incoming frame (even if identical).");
+}
+async function testShift(w) {
+  await savePrinterCfg();
+  const r = await AmpsShellApi.testShiftPrint(w);
+  toast(r.ok ? `Sent 7-row ${w} Shift Report!` : `Print failed: ${r.error}`);
 }
 
 async function connectKind(kind) {

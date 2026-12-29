@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AMPS-SM — Hardware Manager &amp; Silent PrintHost</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #F5F7F6; font-family: 'Segoe UI', system-ui, sans-serif; color: #111827; font-size: 13px; }
+  .hdr {
+    background: linear-gradient(90deg, #003D32, #005344, #08745A); color: #fff;
+    padding: 13px 18px; display: flex; justify-content: space-between; align-items: center;
+  }
+  .hdr h2 { margin: 0; font-size: 16.5px; }
+  .hdr small { color: #eaf5ea; font-size: 11.5px; }
+  .tabs { display: flex; gap: 6px; padding: 10px 16px; background: #fff; border-bottom: 1px solid #dce7e1; }
+  .tab {
+    padding: 7px 14px; border-radius: 999px; border: 1px solid #cbd5e1; background: #fff;
+    color: #334155; font-weight: 700; font-size: 12px; cursor: pointer;
+  }
+  .tab.active { background: #005344; border-color: #005344; color: #fff; }
+  .wrap { padding: 14px 16px 24px; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  .card {
+    background: #fff; border: 1px solid #dce7e1; border-radius: 14px; padding: 14px 16px;
+    margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,83,68,0.05);
+  }
+  .card h3 { margin: 0 0 8px; color: #005344; font-size: 14.5px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .fg { margin-bottom: 8px; }
+  .fg label { display: block; font-size: 11.5px; font-weight: 700; color: #334155; margin-bottom: 3px; }
+  input, select {
+    width: 100%; height: 36px; padding: 5px 10px; border-radius: 10px; border: 1px solid #cbd5e1;
+    font-size: 12.5px; background: #fff; color: #111827;
+  }
+  input[type="checkbox"] { width: auto; height: auto; accent-color: #005344; }
+  .btn {
+    padding: 7px 14px; border-radius: 10px; border: 1px solid transparent;
+    font-size: 12.5px; font-weight: 700; cursor: pointer;
+  }
+  .btn-p { background: #005344; color: #fff; }
+  .btn-p:hover { background: #08745A; }
+  .btn-o { background: #fff; color: #005344; border-color: #99d1be; }
+  .btn-o:hover { background: #eaf5ea; }
+  .btn-d { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .b-ok { background: #eaf5ea; color: #005344; }
+  .b-err { background: #fee2e2; color: #b91c1c; }
+  .rd-box { background: #eaf5ea; border: 1px solid #c6e4cd; border-radius: 10px; padding: 9px; text-align: center; }
+  .rd-box small { display: block; font-size: 10px; font-weight: 700; color: #475569; }
+  .rd-box strong { font-size: 17px; color: #005344; }
+  .console {
+    background: #0f172a; color: #a7f3d0; font-family: Consolas, monospace; font-size: 11.5px;
+    border-radius: 10px; padding: 10px; height: 210px; overflow-y: auto; white-space: pre-wrap;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; }
+  th { background: #eaf5ea; color: #005344; }
+  .toast {
+    position: fixed; bottom: 14px; right: 16px; background: #005344; color: #fff;
+    padding: 9px 14px; border-radius: 10px; font-weight: 700; font-size: 12.5px;
+    box-shadow: 0 8px 22px rgba(0,0,0,0.22); display: none;
+  }
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h2>⚙ AMPS-SM Hardware Manager &amp; Silent PrintHost</h2>
+      <small>Persistent Windows COM Serial Ports, LAN/Pi Bridge &amp; Zero-Dialog Thermal/A4 Printing</small>
+    </div>
+    <button class="btn btn-o" style="background:rgba(255,255,255,0.15);color:#fff;border-color:rgba(255,255,255,0.3);" onclick="refreshAll()">↻ Rescan Ports &amp; Printers</button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-t="devices" onclick="switchTab('devices')">🔌 Scale &amp; Analyzer</button>
+    <button class="tab" data-t="printers" onclick="switchTab('printers')">🖨 Silent PrintHost</button>
+    <button class="tab" data-t="console" onclick="switchTab('console')">⌨ Live Console &amp; Demo</button>
+    <button class="tab" data-t="app" onclick="switchTab('app')">💻 Desktop Settings</button>
+  </div>
+
+  <div class="wrap">
+    <!-- TAB 1: SCALE & ANALYZER -->
+    <div id="pane_devices" class="pane active">
+      <div id="serialWarn" class="card" style="display:none;background:#fef2f2;border-color:#fecaca;color:#991b1b;"></div>
+
+      <!-- Milk Analyzer Card -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">🧪 Milk Analyzer / DPU Setup</h3>
+          <span id="anBadge" class="badge b-err">Disconnected</span>
+        </div>
+        <div class="grid3">
+          <div class="fg"><label>Connection Mode</label>
+            <select id="anMode" onchange="toggleConnInputs()">
+              <option value="serial">Windows COM / USB-RS232</option>
+              <option value="tcp">LAN / Raspberry Pi TCP Socket</option>
+            </select>
+          </div>
+          <div class="fg" id="anComWrap"><label>COM Port</label><select id="anPort"></select></div>
+          <div class="fg" id="anTcpWrap" style="display:none;"><label>TCP Host:Port</label><input id="anTcp" placeholder="192.168.1.50:5002"></div>
+          <div class="fg"><label>Baud Rate</label><select id="anBaud"></select></div>
+        </div>
+        <div class="fg"><label>Analyzer Protocol / Brand</label><select id="anPreset" onchange="saveHwPrefs()"></select></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-p" onclick="connectKind('analyser')">Connect Analyzer</button>
+          <button class="btn btn-d" onclick="disconnectKind('analyser')">Disconnect</button>
+        </div>
+      </div>
+
+      <!-- Weighing Scale Card -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">⚖ Weighing Scale / Balance Setup</h3>
+          <span id="scBadge" class="badge b-err">Disconnected</span>
+        </div>
+        <div class="grid3">
+          <div class="fg"><label>Connection Mode</label>
+            <select id="scMode" onchange="toggleConnInputs()">
+              <option value="serial">Windows COM / USB-RS232</option>
+              <option value="tcp">LAN / Raspberry Pi TCP Socket</option>
+            </select>
+          </div>
+          <div class="fg" id="scComWrap"><label>COM Port</label><select id="scPort"></select></div>
+          <div class="fg" id="scTcpWrap" style="display:none;"><label>TCP Host:Port</label><input id="scTcp" placeholder="192.168.1.50:5001"></div>
+          <div class="fg"><label>Baud Rate</label><select id="scBaud"></select></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-p" onclick="connectKind('scale')">Connect Scale</button>
+          <button class="btn btn-o" onclick="sendTare()">Send Tare (T)</button>
+          <button class="btn btn-d" onclick="disconnectKind('scale')">Disconnect</button>
+        </div>
+      </div>
+
+      <!-- Live Readings Strip -->
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">📡 Live Machine Readings</h3>
+          <button class="btn btn-o" onclick="runDemoTest()">🧪 Push Demo Reading to ERP</button>
+        </div>
+        <div class="grid4">
+          <div class="rd-box"><small>WEIGHT (L/KG)</small><strong id="rdWt">--.-</strong></div>
+          <div class="rd-box"><small>FAT (%)</small><strong id="rdFat">--.-</strong></div>
+          <div class="rd-box"><small>SNF (%)</small><strong id="rdSnf">--.-</strong></div>
+          <div class="rd-box"><small>CLR</small><strong id="rdClr">--.-</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: SILENT PRINTHOST -->
+    <div id="pane_printers" class="pane">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">🖨 Silent PrintHost Configuration (Dual Printer Routing)</h3>
+          <span id="phBadge" class="badge b-ok">Active · http://127.0.0.1:19876</span>
+        </div>
+        <div class="grid3">
+          <div class="fg"><label>Thermal Receipt Printer (2" / 3" / 4")</label><select id="prThermal"></select></div>
+          <div class="fg"><label>Default Thermal Paper Width</label>
+            <select id="prWidth">
+              <option value="2inch">2" (58mm Thermal)</option>
+              <option value="3inch">3" (80mm Thermal)</option>
+              <option value="4inch">4" (100mm Wide Thermal)</option>
+            </select>
+          </div>
+          <div class="fg"><label>Thermal Print Engine</label>
+            <select id="prEngine">
+              <option value="win_gdi">Windows Native GDI (Best for Everycom / POS-58)</option>
+              <option value="chromium">Electron Chromium Spooler</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid3">
+          <div class="fg"><label>A4 Printer (Registers, Bank Copy, Letterhead)</label><select id="prA4"></select></div>
+          <div class="fg"><label>2" Font Size (px)</label><input type="number" step="0.5" id="prFont2" value="11.5"></div>
+          <div class="fg"><label>4" Font Size (px)</label><input type="number" step="0.5" id="prFont4" value="12.5"></div>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;margin:4px 0 12px;cursor:pointer;">
+          <input type="checkbox" id="prSilent" checked> Enable Silent Zero-Dialog Printing (No Windows Print Popup)
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-p" onclick="savePrinterCfg()">Save Printer Settings</button>
+          <button class="btn btn-o" onclick="testThermal('2inch')">🖨 Test 2" Slip</button>
+          <button class="btn btn-o" onclick="testThermal('4inch')">🖨 Test 4" Slip</button>
+          <button class="btn btn-o" onclick="testA4()">📄 Test A4 Print</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Recent PrintHost Queue</h3>
+        <table>
+          <thead><tr><th>Time</th><th>Title</th><th>Type</th><th>Printer</th><th>Status</th></tr></thead>
+          <tbody id="printQueueBody"><tr><td colspan="5" style="color:#64748b;">No print jobs yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- TAB 3: LIVE SERIAL CONSOLE -->
+    <div id="pane_console" class="pane">
+      <div class="card">
+        <h3>⌨ Live Serial RX / TX Console</h3>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <select id="txKind" style="width:130px;"><option value="scale">Scale</option><option value="analyser">Analyser</option></select>
+          <input id="txCmd" placeholder="Command e.g. T, Z, R" value="T" style="flex:1;">
+          <button class="btn btn-p" onclick="sendCustomTx()">Send Command</button>
+          <button class="btn btn-o" onclick="runDemoTest()">🧪 Demo Telemetry</button>
+        </div>
+        <div id="consoleBox" class="console">Waiting for hardware frames...</div>
+      </div>
+    </div>
+
+    <!-- TAB 4: DESKTOP SETTINGS & UPDATES -->
+    <div id="pane_app" class="pane">
+      <div class="card">
+        <h3>💻 AMPS-SM Desktop App Settings</h3>
+        <div class="fg"><label>ERP Server URL</label><input id="cfgUrl" placeholder="https://aavin.smitpark.co.in"></div>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:700;margin:8px 0;cursor:pointer;">
+          <input type="checkbox" id="cfgAutoConn"> Auto-connect saved Scale &amp; Analyzer COM ports on startup
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-weight:700;margin:8px 0 12px;cursor:pointer;">
+          <input type="checkbox" id="cfgTray"> Minimize to System Tray on close (keeps PrintHost active for Chrome/Edge)
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-p" onclick="saveDesktopCfg()">Save App Settings</button>
+          <button class="btn btn-o" onclick="AmpsShellApi.checkUpdates()">⬆ Check for Windows Updates</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>🔒 Local 4-Digit Counter Lock PIN &amp; Idle Auto-Lock</h3>
+        <p style="margin:0 0 10px;color:#475569;font-size:12px;">Lock the desktop counter between shifts without signing out or disconnecting COM Scale / Analyzer / PrintHost.</p>
+        <div class="grid2">
+          <div class="fg"><label>Set / Change 4-Digit PIN</label><input id="cfgPinNew" type="password" maxlength="4" inputmode="numeric" placeholder="Enter 4 digits"></div>
+          <div class="fg"><label>Idle Auto-Lock Timeout</label>
+            <select id="cfgIdleLock">
+              <option value="0">Off (Manual Lock Only)</option>
+              <option value="2">2 Minutes</option>
+              <option value="5">5 Minutes</option>
+              <option value="10">10 Minutes</option>
+              <option value="15">15 Minutes</option>
+              <option value="30">30 Minutes</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn btn-p" onclick="saveLockPinCfg()">Save 4-Digit PIN</button>
+          <button class="btn btn-o" onclick="AmpsShellApi.lockNow()">🔒 Lock Now</button>
+          <button class="btn btn-d" onclick="disableLockPinCfg()">Disable PIN Lock</button>
+          <span id="pinStatusBadge" class="badge b-err" style="margin-left:auto;">PIN Not Set</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+<script>
+let CFG = {};
+let PRESETS = [];
+
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.display = "block";
+  clearTimeout(window._tTmr);
+  window._tTmr = setTimeout(() => { t.style.display = "none"; }, 2800);
+}
+
+function switchTab(tab) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.t === tab));
+  document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === "pane_" + tab));
+}
+
+function toggleConnInputs() {
+  const am = document.getElementById("anMode").value;
+  document.getElementById("anComWrap").style.display = am === "serial" ? "block" : "none";
+  document.getElementById("anTcpWrap").style.display = am === "tcp" ? "block" : "none";
+  const sm = document.getElementById("scMode").value;
+  document.getElementById("scComWrap").style.display = sm === "serial" ? "block" : "none";
+  document.getElementById("scTcpWrap").style.display = sm === "tcp" ? "block" : "none";
+}
+
+function renderStatus(st) {
+  const ab = document.getElementById("anBadge");
+  ab.textContent = st.analyser.status;
+  ab.className = "badge " + (st.analyser.connected ? "b-ok" : "b-err");
+  const sb = document.getElementById("scBadge");
+  sb.textContent = st.scale.status;
+  sb.className = "badge " + (st.scale.connected ? "b-ok" : "b-err");
+
+  const r = st.lastReadings || {};
+  document.getElementById("rdWt").textContent = r.weight || "--.-";
+  document.getElementById("rdFat").textContent = r.fat || "--.-";
+  document.getElementById("rdSnf").textContent = r.snf || "--.-";
+  document.getElementById("rdClr").textContent = r.clr || "--.-";
+
+  if (st.logs && st.logs.length) {
+    document.getElementById("consoleBox").textContent = st.logs.join("\n");
+  }
+  if (!st.serialAvailable && st.serialLoadError) {
+    const w = document.getElementById("serialWarn");
+    w.style.display = "block";
+    w.textContent = "Note: SerialPort native driver not compiled in this environment (" + st.serialLoadError + "). Use LAN/TCP or build on Windows via GitHub Actions.";
+  }
+}
+
+function renderPrintHost(ps) {
+  const b = document.getElementById("phBadge");
+  b.textContent = ps.running ? `Active · ${ps.url}` : "Offline";
+  b.className = "badge " + (ps.running ? "b-ok" : "b-err");
+  const tb = document.getElementById("printQueueBody");
+  if (!ps.queue || !ps.queue.length) {
+    tb.innerHTML = '<tr><td colspan="5" style="color:#64748b;">No print jobs yet.</td></tr>';
+    return;
+  }
+  tb.innerHTML = ps.queue.map((j) => `<tr><td>${j.time}</td><td>${j.title}</td><td>${j.widthMode}</td><td>${j.printerName}</td><td><strong>${j.status.toUpperCase()}</strong> ${j.error || ""}</td></tr>`).join("");
+}
+
+async function refreshAll() {
+  CFG = await AmpsShellApi.getConfig();
+  const pr = await AmpsShellApi.getPresets();
+  PRESETS = pr.presets || [];
+
+  const baudOpts = (pr.baudRates || [2400, 9600]).map((b) => `<option value="${b}">${b} bps</option>`).join("");
+  document.getElementById("anBaud").innerHTML = baudOpts;
+  document.getElementById("scBaud").innerHTML = baudOpts;
+  document.getElementById("anBaud").value = String(CFG.analyserBaud || 2400);
+  document.getElementById("scBaud").value = String(CFG.scaleBaud || 9600);
+
+  document.getElementById("anPreset").innerHTML = PRESETS.map((x) => `<option value="${x.key}">${x.label} (${x.baud} baud)</option>`).join("");
+  document.getElementById("anPreset").value = CFG.analyserPreset || "universal_auto";
+
+  document.getElementById("anMode").value = CFG.analyserMode || "serial";
+  document.getElementById("scMode").value = CFG.scaleMode || "serial";
+  document.getElementById("anTcp").value = `${CFG.analyserTcpHost || "192.168.1.50"}:${CFG.analyserTcpPort || 5002}`;
+  document.getElementById("scTcp").value = `${CFG.scaleTcpHost || "192.168.1.50"}:${CFG.scaleTcpPort || 5001}`;
+  toggleConnInputs();
+
+  const ports = await AmpsShellApi.listPorts();
+  const portHtml = '<option value="">-- Select Windows COM Port --</option>' +
+    ports.map((p) => `<option value="${p.path}">${p.path} — ${p.friendlyName}</option>`).join("");
+  document.getElementById("anPort").innerHTML = portHtml;
+  document.getElementById("scPort").innerHTML = portHtml;
+  if (CFG.analyserPort) document.getElementById("anPort").value = CFG.analyserPort;
+  if (CFG.scalePort) document.getElementById("scPort").value = CFG.scalePort;
+
+  const printers = await AmpsShellApi.listPrinters();
+  const pOpts = '<option value="">-- System Default Printer --</option>' +
+    printers.map((p) => `<option value="${p.name}">${p.displayName}${p.isDefault ? " (Default)" : ""}</option>`).join("");
+  document.getElementById("prThermal").innerHTML = pOpts;
+  document.getElementById("prA4").innerHTML = pOpts;
+  document.getElementById("prThermal").value = CFG.thermalPrinter || "";
+  document.getElementById("prA4").value = CFG.a4Printer || "";
+  document.getElementById("prWidth").value = CFG.thermalWidth || "2inch";
+  document.getElementById("prEngine").value = CFG.thermalPrintEngine || "win_gdi";
+  document.getElementById("prFont2").value = CFG.fontScale2Inch || 11.5;
+  document.getElementById("prFont4").value = CFG.fontScale4Inch || 12.5;
+  document.getElementById("prSilent").checked = CFG.silentPrint !== false;
+
+  document.getElementById("cfgUrl").value = CFG.serverUrl || "https://aavin.smitpark.co.in";
+  document.getElementById("cfgAutoConn").checked = !!CFG.autoConnectHardware;
+  document.getElementById("cfgTray").checked = !!CFG.minimizeToTray;
+  if (document.getElementById("cfgIdleLock")) document.getElementById("cfgIdleLock").value = String(CFG.idleLockMinutes || 0);
+  const ls = await AmpsShellApi.getLockState();
+  const pb = document.getElementById("pinStatusBadge");
+  if (pb) {
+    pb.textContent = ls.pinEnabled ? "✓ 4-Digit PIN Active" : "PIN Not Set";
+    pb.className = "badge " + (ls.pinEnabled ? "b-ok" : "b-err");
+  }
+
+  renderStatus(await AmpsShellApi.getHardwareState());
+  renderPrintHost(await AmpsShellApi.getPrintHostStatus());
+}
+
+async function saveHwPrefs() {
+  const key = document.getElementById("anPreset").value;
+  await AmpsShellApi.saveConfig({ analyserPreset: key });
+  toast("Analyzer preset saved.");
+}
+
+async function connectKind(kind) {
+  const mode = document.getElementById(kind === "scale" ? "scMode" : "anMode").value;
+  try {
+    if (mode === "tcp") {
+      const raw = document.getElementById(kind === "scale" ? "scTcp" : "anTcp").value.trim();
+      const [h, p] = raw.split(":");
+      await AmpsShellApi.connectTcp(kind, h, Number(p || (kind === "scale" ? 5001 : 5002)));
+    } else {
+      const com = document.getElementById(kind === "scale" ? "scPort" : "anPort").value;
+      const baud = Number(document.getElementById(kind === "scale" ? "scBaud" : "anBaud").value);
+      await AmpsShellApi.connectSerial(kind, com, baud);
+    }
+    toast(`${kind.toUpperCase()} connected!`);
+    renderStatus(await AmpsShellApi.getHardwareState());
+  } catch (err) {
+    toast(`Connect failed: ${err.message}`);
+  }
+}
+
+async function disconnectKind(kind) {
+  await AmpsShellApi.disconnectHw(kind);
+  toast(`${kind.toUpperCase()} disconnected.`);
+  renderStatus(await AmpsShellApi.getHardwareState());
+}
+
+async function sendTare() {
+  const ok = await AmpsShellApi.sendHwCmd("scale", (CFG.tareCommand || "T") + "\r\n");
+  toast(ok ? "Tare command sent!" : "Connect scale first.");
+}
+
+async function sendCustomTx() {
+  const k = document.getElementById("txKind").value;
+  const cmd = document.getElementById("txCmd").value;
+  const ok = await AmpsShellApi.sendHwCmd(k, cmd + "\r\n");
+  toast(ok ? `Sent '${cmd}' to ${k}` : `Connect ${k} first.`);
+}
+
+async function runDemoTest() {
+  await AmpsShellApi.triggerDemoReading();
+  renderStatus(await AmpsShellApi.getHardwareState());
+  toast("Sample reading pushed to ERP Milk Collection!");
+}
+
+async function savePrinterCfg() {
+  await AmpsShellApi.saveConfig({
+    thermalPrinter: document.getElementById("prThermal").value,
+    thermalWidth: document.getElementById("prWidth").value,
+    thermalPrintEngine: document.getElementById("prEngine").value,
+    a4Printer: document.getElementById("prA4").value,
+    fontScale2Inch: Number(document.getElementById("prFont2").value) || 11.5,
+    fontScale4Inch: Number(document.getElementById("prFont4").value) || 12.5,
+    silentPrint: document.getElementById("prSilent").checked
+  });
+  toast("Silent PrintHost settings saved!");
+}
+
+async function testThermal(w) {
+  await savePrinterCfg();
+  const r = await AmpsShellApi.testThermalPrint(w);
+  toast(r.ok ? `Sent ${w} test slip!` : `Print failed: ${r.error}`);
+}
+
+async function testA4() {
+  await savePrinterCfg();
+  const r = await AmpsShellApi.testA4Print();
+  toast(r.ok ? "Sent A4 test page!" : `Print failed: ${r.error}`);
+}
+
+async function saveDesktopCfg() {
+  await AmpsShellApi.saveConfig({
+    serverUrl: document.getElementById("cfgUrl").value.trim(),
+    autoConnectHardware: document.getElementById("cfgAutoConn").checked,
+    minimizeToTray: document.getElementById("cfgTray").checked,
+    idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0)
+  });
+  toast("Desktop settings saved! Restart app if Server URL changed.");
+}
+
+async function saveLockPinCfg() {
+  const p = (document.getElementById("cfgPinNew").value || "").replace(/\D+/g, "");
+  await AmpsShellApi.saveConfig({ idleLockMinutes: Number(document.getElementById("cfgIdleLock").value || 0) });
+  if (p.length !== 4) {
+    toast("Enter exactly 4 numeric digits for Counter PIN.");
+    return;
+  }
+  const r = await AmpsShellApi.setLockPin(p);
+  document.getElementById("cfgPinNew").value = "";
+  toast(r.ok ? "4-Digit Counter PIN saved!" : (r.error || "Failed"));
+  refreshAll();
+}
+
+async function disableLockPinCfg() {
+  await AmpsShellApi.setLockPin("");
+  toast("Counter PIN lock disabled.");
+  refreshAll();
+}
+
+AmpsShellApi.onHardwareStatus(async () => renderStatus(await AmpsShellApi.getHardwareState()));
+AmpsShellApi.onHardwareData(async () => renderStatus(await AmpsShellApi.getHardwareState()));
+AmpsShellApi.onHardwareConsole((ln) => {
+  const box = document.getElementById("consoleBox");
+  box.textContent = ln + "\n" + box.textContent.slice(0, 6000);
+});
+AmpsShellApi.onPrintHostStatus((ps) => renderPrintHost(ps));
+AmpsShellApi.onSwitchTab((t) => switchTab(t));
+
+const qp = new URLSearchParams(window.location.search);
+if (qp.get("tab")) switchTab(qp.get("tab"));
+refreshAll();
+</script>
+</body>
+</html>

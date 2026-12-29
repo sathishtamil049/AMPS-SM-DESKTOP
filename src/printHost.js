@@ -17,7 +17,7 @@ function normalizeThermalLines(rawText) {
   const rawLines = String(rawText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
   const out = [];
   let prevBlank = false;
-  for (let ln of rawLines) {
+  for (const ln of rawLines) {
     const trimmedRight = ln.replace(/[ \t]+$/, "");
     if (!trimmedRight.trim()) {
       if (!prevBlank && out.length > 0) {
@@ -33,6 +33,40 @@ function normalizeThermalLines(rawText) {
   return out;
 }
 
+function buildEscPosBuffer(text, widthMode) {
+  const is2 = String(widthMode || "2inch").includes("2");
+  const cols = is2 ? 32 : 48;
+  const lines = normalizeThermalLines(text);
+  const chunks = [];
+
+  // Initialize printer & clear internal buffer (ESC @)
+  chunks.push(Buffer.from([0x1B, 0x40]));
+  // Compact line spacing (ESC 3 24 -> 24 dots)
+  chunks.push(Buffer.from([0x1B, 0x33, 0x18]));
+  // Font A (0x00) for standard 32/48 cols
+  chunks.push(Buffer.from([0x1B, 0x4D, 0x00]));
+
+  lines.forEach((rawLine, idx) => {
+    const clean = String(rawLine || "")
+      .replace(/₹/g, "Rs.")
+      .replace(/[\u2500\u2501]/g, "-")
+      .replace(/[^\x20-\x7E]/g, " ");
+    const trimmed = clean.trim();
+    const isDivider = trimmed.length >= 4 && /^[-=_]+$/.test(trimmed);
+    const outLine = isDivider ? "-".repeat(cols) : clean.slice(0, cols);
+    const isEmphasis = idx <= 1 || /NET TOTAL|GRAND TOTAL|TOTAL LTR/i.test(outLine);
+
+    if (isEmphasis) chunks.push(Buffer.from([0x1B, 0x45, 0x01])); // Bold ON
+    chunks.push(Buffer.from(outLine + "\r\n", "ascii"));
+    if (isEmphasis) chunks.push(Buffer.from([0x1B, 0x45, 0x00])); // Bold OFF
+  });
+
+  // Compact feed 3 lines + partial cut (ignored safely on tear-bar printers)
+  chunks.push(Buffer.from([0x1B, 0x64, 0x03]));
+  chunks.push(Buffer.from([0x1D, 0x56, 0x42, 0x00]));
+  return Buffer.concat(chunks);
+}
+
 class PrintHostService {
   constructor(getConfig, getActiveErpWebContents, onQueueChange) {
     this.getConfig = getConfig;
@@ -43,6 +77,20 @@ class PrintHostService {
     this.running = false;
     this.queue = [];
     this.nextJobId = 1;
+    // Strict FIFO print lock so overlapping jobs never stall Everycom USB buffer!
+    this._printChain = Promise.resolve();
+  }
+
+  _enqueueSerialized(taskFn) {
+    const run = this._printChain.then(async () => {
+      try {
+        return await taskFn();
+      } finally {
+        await new Promise((r) => setTimeout(r, 320));
+      }
+    });
+    this._printChain = run.catch(() => {});
+    return run;
   }
 
   async listPrinters(win) {
@@ -69,7 +117,7 @@ class PrintHostService {
       kind,
       widthMode: widthMode || "2inch",
       printerName: printerName || "(System Default)",
-      status: "printing",
+      status: "queued",
       error: ""
     };
     this.queue.unshift(job);
@@ -85,35 +133,54 @@ class PrintHostService {
       url: `http://127.0.0.1:${this.port}`,
       thermalPrinter: cfg.thermalPrinter || "",
       thermalWidth: cfg.thermalWidth || "2inch",
-      thermalPrintEngine: cfg.thermalPrintEngine || "win_gdi",
+      thermalPrintEngine: cfg.thermalPrintEngine || "auto_smart",
       a4Printer: cfg.a4Printer || "",
       silentPrint: cfg.silentPrint !== false,
       queue: this.queue.slice(0, 25)
     };
   }
 
-  async printThermalText(widthMode, title, text) {
+  printThermalText(widthMode, title, text) {
     const cfg = this.getConfig();
     const effWidth = String(widthMode || cfg.thermalWidth || "2inch").toLowerCase();
+    const deviceName = (cfg.thermalPrinter || "").trim();
+    const job = this._recordJob(title, "thermal", effWidth, deviceName);
+
+    return this._enqueueSerialized(() => this._executeThermalPrint(effWidth, title, text, job));
+  }
+
+  async _executeThermalPrint(effWidth, title, text, job) {
+    const cfg = this.getConfig();
     const is2 = effWidth.includes("2");
     const is3 = effWidth.includes("3") || effWidth.includes("576");
     const widthMm = is2 ? 48 : (is3 ? 72 : 94);
     const fontSizePx = is2 ? (Number(cfg.fontScale2Inch) || 9.5) : (Number(cfg.fontScale4Inch) || 11.5);
     const deviceName = (cfg.thermalPrinter || "").trim();
     const silent = cfg.silentPrint !== false;
-    const engine = (cfg.thermalPrintEngine || "win_gdi").toLowerCase();
-
+    const engine = (cfg.thermalPrintEngine || "auto_smart").toLowerCase();
     const cleanText = normalizeThermalLines(text).join("\n");
-    const job = this._recordJob(title, "thermal", effWidth, deviceName);
+    const hasTamil = /[\u0B80-\u0BFF]/.test(cleanText);
 
-    // Primary Windows Engine: Auto-Fit Native .NET GDI PrintDocument (Compact, Zero-Wrap, Single-Page)
-    if (process.platform === "win32" && silent && engine === "win_gdi") {
-      const winRes = await this._printWindowsGdiThermal(deviceName, title, cleanText, effWidth, fontSizePx, job);
-      if (winRes.ok) return winRes;
-      job.status = "retrying";
+    job.status = "printing";
+    this.onQueueChange(this.getStatus());
+
+    // 1) Raw ESC/POS via Windows Winspool (fastest, zero row-clipping for 7–150 row Shift Reports!)
+    if (process.platform === "win32" && silent && ((engine === "auto_smart" && !hasTamil) || engine === "raw_escpos")) {
+      const rawRes = await this._printWindowsRawEscPos(deviceName, title, cleanText, effWidth, job);
+      if (rawRes.ok) return rawRes;
+      job.status = "retrying (GDI)";
       this.onQueueChange(this.getStatus());
     }
 
+    // 2) Auto-Paginating Windows Native GDI (handles Tamil Unicode + multi-page Shift Reports without clipping!)
+    if (process.platform === "win32" && silent && (engine === "auto_smart" || engine === "win_gdi" || engine === "raw_escpos")) {
+      const gdiRes = await this._printWindowsGdiThermal(deviceName, title, cleanText, effWidth, fontSizePx, job);
+      if (gdiRes.ok) return gdiRes;
+      job.status = "retrying (Web)";
+      this.onQueueChange(this.getStatus());
+    }
+
+    // 3) Hardened Chromium Spooler fallback
     const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -146,6 +213,119 @@ class PrintHostService {
     }, job, is2 ? 230 : 360);
   }
 
+  _printWindowsRawEscPos(printerName, title, text, widthMode, job) {
+    return new Promise((resolve) => {
+      const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      const tmpDir = os.tmpdir();
+      const binFile = path.join(tmpDir, `amps_raw_${stamp}.bin`);
+      const psFile = path.join(tmpDir, `amps_raw_${stamp}.ps1`);
+
+      const cleanup = () => {
+        try { if (fs.existsSync(binFile)) fs.unlinkSync(binFile); } catch (_e) {}
+        try { if (fs.existsSync(psFile)) fs.unlinkSync(psFile); } catch (_e) {}
+      };
+
+      try {
+        const rawBuf = buildEscPosBuffer(text, widthMode);
+        fs.writeFileSync(binFile, rawBuf);
+      } catch (e) {
+        cleanup();
+        resolve({ ok: false, error: e.message, job });
+        return;
+      }
+
+      const safePrinter = String(printerName || "").replace(/'/g, "''");
+      const safeTitle = String(title || "AMPS-SM Receipt").replace(/'/g, "''");
+      const safeBinPath = binFile.replace(/'/g, "''");
+
+      const psLines = [
+        "Add-Type -AssemblyName System.Drawing",
+        "$code = @'",
+        "using System;",
+        "using System.Runtime.InteropServices;",
+        "public class AmpsRawPrinter {",
+        "  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]",
+        "  public class DOCINFOA {",
+        "    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;",
+        "    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;",
+        "    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;",
+        "  }",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"OpenPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)]",
+        "  public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"ClosePrinter\", SetLastError=true)]",
+        "  public static extern bool ClosePrinter(IntPtr hPrinter);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"StartDocPrinterA\", SetLastError=true, CharSet=CharSet.Ansi)]",
+        "  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"EndDocPrinter\", SetLastError=true)]",
+        "  public static extern bool EndDocPrinter(IntPtr hPrinter);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"StartPagePrinter\", SetLastError=true)]",
+        "  public static extern bool StartPagePrinter(IntPtr hPrinter);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"EndPagePrinter\", SetLastError=true)]",
+        "  public static extern bool EndPagePrinter(IntPtr hPrinter);",
+        "  [DllImport(\"winspool.Drv\", EntryPoint=\"WritePrinter\", SetLastError=true)]",
+        "  public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);",
+        "  public static bool SendBytes(string printerName, string docName, byte[] bytes) {",
+        "    IntPtr hPrinter = IntPtr.Zero;",
+        "    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) return false;",
+        "    bool ok = false;",
+        "    try {",
+        "      DOCINFOA di = new DOCINFOA();",
+        "      di.pDocName = docName;",
+        "      di.pDataType = \"RAW\";",
+        "      if (StartDocPrinter(hPrinter, 1, di)) {",
+        "        if (StartPagePrinter(hPrinter)) {",
+        "          IntPtr ptr = Marshal.AllocCoTaskMem(bytes.Length);",
+        "          try {",
+        "            Marshal.Copy(bytes, 0, ptr, bytes.Length);",
+        "            int written = 0;",
+        "            ok = WritePrinter(hPrinter, ptr, bytes.Length, out written) && written == bytes.Length;",
+        "          } finally { Marshal.FreeCoTaskMem(ptr); }",
+        "          EndPagePrinter(hPrinter);",
+        "        }",
+        "        EndDocPrinter(hPrinter);",
+        "      }",
+        "    } finally { ClosePrinter(hPrinter); }",
+        "    return ok;",
+        "  }",
+        "}",
+        "'@",
+        "Add-Type -TypeDefinition $code -Language CSharp",
+        "$pName = '" + safePrinter + "'",
+        "if ([string]::IsNullOrWhiteSpace($pName)) {",
+        "  $ps = New-Object System.Drawing.Printing.PrinterSettings",
+        "  $pName = $ps.PrinterName",
+        "}",
+        "$bytes = [System.IO.File]::ReadAllBytes('" + safeBinPath + "')",
+        "$res = [AmpsRawPrinter]::SendBytes($pName, '" + safeTitle + "', $bytes)",
+        "if (-not $res) { throw ('RAW write failed on ' + $pName) }",
+        "Write-Output ('RAW_OK|' + $bytes.Length)"
+      ];
+
+      try {
+        fs.writeFileSync(psFile, "\uFEFF" + psLines.join("\r\n"), "utf8");
+      } catch (e) {
+        cleanup();
+        resolve({ ok: false, error: e.message, job });
+        return;
+      }
+
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+        { timeout: 20000, windowsHide: true },
+        (err, stdout, stderr) => {
+          cleanup();
+          const outS = String(stdout || "");
+          const ok = !err && outS.includes("RAW_OK");
+          job.status = ok ? "printed (RAW)" : "failed";
+          job.error = ok ? "" : String((stderr || (err && err.message) || "RAW ESC/POS failed")).trim().slice(0, 200);
+          this.onQueueChange(this.getStatus());
+          resolve({ ok, error: job.error, job, detail: outS.trim() });
+        }
+      );
+    });
+  }
+
   _printWindowsGdiThermal(printerName, title, text, widthMode, fontSizePx, job) {
     return new Promise((resolve) => {
       const stamp = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
@@ -158,7 +338,6 @@ class PrintHostService {
       const hasTamil = /[\u0B80-\u0BFF]/.test(String(text || ""));
       const fontName = hasTamil ? "Nirmala UI" : "Consolas";
 
-      // 2-inch (58mm paper) has ~48mm (188 hundredths of inch) printable width; 3-inch ~72mm (283); 4-inch ~96mm (378)
       const paperW = is2 ? 220 : (is3 ? 310 : 395);
       const safeUsableW = is2 ? 182 : (is3 ? 282 : 368);
       const maxStartPt = Math.max(5.5, Math.min(12.0, Number(fontSizePx || (is2 ? 9.5 : 11.5)) * 0.76)).toFixed(2);
@@ -182,11 +361,9 @@ class PrintHostService {
       psLines.push(
         "if (-not $doc.PrinterSettings.IsValid) { throw ('Printer not found: ' + $doc.PrinterSettings.PrinterName) }",
         "$doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController",
-        // Determine exact printable width from Windows driver (capped to safe roll printable area)
         "$drvW = [Math]::Floor($doc.DefaultPageSettings.PrintableArea.Width)",
         "if ($drvW -lt 140 -or $drvW -gt " + (safeUsableW + 25) + ") { $drvW = " + safeUsableW + " }",
         "$usableW = [Math]::Min($drvW - 6, " + safeUsableW + ")",
-        // Create offscreen 96-DPI Graphics to auto-fit font size so 32-col / 48-col lines NEVER wrap!
         "$bmp = New-Object System.Drawing.Bitmap(10, 10)",
         "$mg = [System.Drawing.Graphics]::FromImage($bmp)",
         "$mg.PageUnit = [System.Drawing.GraphicsUnit]::Display",
@@ -212,8 +389,7 @@ class PrintHostService {
         "}",
         "$lineH = [Math]::Ceiling($font.GetHeight($mg)) + 1",
         "$divH = 6",
-        // Exact pre-measure pass so the entire slip fits on ONE compact continuous page with ZERO wasted feed!
-        "$totalH = 8",
+        "$totalH = 10",
         "foreach ($l in $lines) {",
         "  $t = $l.Trim()",
         "  if ($t.Length -ge 4 -and $t -match '^[-=_\\u2500\\u2501]+$') { $totalH += $divH; continue }",
@@ -222,7 +398,7 @@ class PrintHostService {
         "  $totalH += [Math]::Max($lineH, [Math]::Ceiling($sz.Height) + 1)",
         "}",
         "$mg.Dispose(); $bmp.Dispose()",
-        "$paperH = [Math]::Max(140, [Math]::Min(3200, [int]$totalH + 22))",
+        "$paperH = [Math]::Max(160, [Math]::Min(3200, [int]$totalH + 28))",
         "$doc.DefaultPageSettings.Margins = New-Object System.Drawing.Printing.Margins(2, 2, 2, 4)",
         "try {",
         "  $doc.DefaultPageSettings.PaperSize = New-Object System.Drawing.Printing.PaperSize('AMPS_Slip', " + paperW + ", $paperH)",
@@ -230,6 +406,8 @@ class PrintHostService {
         "$brush = [System.Drawing.Brushes]::Black",
         "$pen = New-Object System.Drawing.Pen([System.Drawing.Color]::Black, 1)",
         "$pen.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash",
+        // Auto-paginating PrintPage handler: NEVER clips rows 4..N even if driver clamps PageBounds.Height!
+        "$script:lineIdx = 0",
         "$doc.add_PrintPage({",
         "  param($sender, $e)",
         "  $g = $e.Graphics",
@@ -237,20 +415,30 @@ class PrintHostService {
         "  $x = 2",
         "  $y = 3",
         "  $w = $usableW",
-        "  foreach ($l in $lines) {",
+        "  $pageMaxY = [Math]::Max(120, $e.PageBounds.Height - 10)",
+        "  while ($script:lineIdx -lt $lines.Count) {",
+        "    $l = $lines[$script:lineIdx]",
         "    $t = $l.Trim()",
         "    if ($t.Length -ge 4 -and $t -match '^[-=_\\u2500\\u2501]+$') {",
+        "      if (($y + $divH) -gt $pageMaxY -and $y -gt 10) { $e.HasMorePages = $true; return }",
         "      $ly = $y + 3",
         "      $g.DrawLine($pen, $x, $ly, ($x + $w), $ly)",
         "      $y += $divH",
+        "      $script:lineIdx++",
         "      continue",
         "    }",
-        "    if ([string]::IsNullOrEmpty($t)) { $y += [Math]::Ceiling($lineH * 0.5); continue }",
+        "    if ([string]::IsNullOrEmpty($t)) {",
+        "      $y += [Math]::Ceiling($lineH * 0.5)",
+        "      $script:lineIdx++",
+        "      continue",
+        "    }",
         "    $sz = $g.MeasureString($l, $font, [int]$w, $fmtWrap)",
         "    $h = [Math]::Max($lineH, [Math]::Ceiling($sz.Height) + 1)",
+        "    if (($y + $h) -gt $pageMaxY -and $y -gt 10) { $e.HasMorePages = $true; return }",
         "    $rect = New-Object System.Drawing.RectangleF($x, $y, ($w + 4), ($h + 2))",
         "    $g.DrawString($l, $font, $brush, $rect, $fmtWrap)",
         "    $y += $h",
+        "    $script:lineIdx++",
         "  }",
         "  $e.HasMorePages = $false",
         "})",
@@ -260,7 +448,6 @@ class PrintHostService {
         "$doc.Dispose()",
         "Write-Output ('PRINT_OK|' + $pt + 'pt|' + $paperH)"
       );
-      const psScript = psLines.join("\r\n");
 
       const cleanup = () => {
         try { if (fs.existsSync(txtFile)) fs.unlinkSync(txtFile); } catch (_e) {}
@@ -269,7 +456,7 @@ class PrintHostService {
 
       try {
         fs.writeFileSync(txtFile, "\uFEFF" + String(text || ""), "utf8");
-        fs.writeFileSync(psFile, "\uFEFF" + psScript, "utf8");
+        fs.writeFileSync(psFile, "\uFEFF" + psLines.join("\r\n"), "utf8");
       } catch (wErr) {
         cleanup();
         resolve({ ok: false, error: wErr.message, job });
@@ -284,7 +471,7 @@ class PrintHostService {
           cleanup();
           const outS = String(stdout || "");
           const ok = !err && outS.includes("PRINT_OK");
-          job.status = ok ? "printed" : "failed";
+          job.status = ok ? "printed (GDI)" : "failed";
           job.error = ok ? "" : String((stderr || (err && err.message) || "GDI print failed")).trim().slice(0, 220);
           this.onQueueChange(this.getStatus());
           resolve({ ok, error: job.error, job, detail: outS.trim() });
@@ -299,13 +486,13 @@ class PrintHostService {
     const silent = cfg.silentPrint !== false && !!deviceName;
     const job = this._recordJob(title, targetKind, targetKind.toUpperCase(), deviceName);
 
-    return this._printHtmlHidden(htmlContent, {
+    return this._enqueueSerialized(() => this._printHtmlHidden(htmlContent, {
       silent,
       printBackground: true,
       deviceName: deviceName || undefined,
       dpi: { horizontal: 600, vertical: 600 },
       pageSize: targetKind === "a4" ? "A4" : undefined
-    }, job, targetKind === "a4" ? 820 : 280);
+    }, job, targetKind === "a4" ? 820 : 280));
   }
 
   async printCurrentErpPage(title) {
@@ -318,7 +505,7 @@ class PrintHostService {
     const silent = cfg.silentPrint !== false && !!deviceName;
     const job = this._recordJob(title || "A4 Page", "a4", "A4", deviceName);
 
-    return new Promise((resolve) => {
+    return this._enqueueSerialized(() => new Promise((resolve) => {
       wc.print(
         {
           silent,
@@ -333,7 +520,7 @@ class PrintHostService {
           resolve({ ok: success, error: job.error, job });
         }
       );
-    });
+    }));
   }
 
   _printHtmlHidden(html, printOptions, job, winWidth = 820) {
@@ -420,14 +607,14 @@ class PrintHostService {
         res.end(JSON.stringify({
           ok: true,
           service: "AMPS-SM PrintHost",
-          version: "1.1.0",
+          version: "1.1.1",
           printHost: this.getStatus(),
           hardware: hwManager ? hwManager.getState() : null
         }));
         return;
       }
 
-      if (req.method === "POST" && (req.url === "/print/thermal" || req.url === "/print/html" || req.url === "/hw/tare")) {
+      if (req.method === "POST" && (req.url === "/print/thermal" || req.url === "/print/html" || req.url === "/hw/tare" || req.url === "/hw/next-sample")) {
         let body = "";
         req.on("data", (ch) => {
           body += ch;
@@ -438,8 +625,15 @@ class PrintHostService {
             const j = body ? JSON.parse(body) : {};
             if (req.url === "/hw/tare") {
               const ok = hwManager ? hwManager.sendCommand("scale", (j.command || "T") + "\r\n") : false;
+              if (hwManager) hwManager.armNextSample("http_tare");
               res.writeHead(200);
               res.end(JSON.stringify({ ok }));
+              return;
+            }
+            if (req.url === "/hw/next-sample") {
+              const st = hwManager ? hwManager.armNextSample("http_next") : null;
+              res.writeHead(200);
+              res.end(JSON.stringify({ ok: true, state: st }));
               return;
             }
             if (req.url === "/print/thermal") {

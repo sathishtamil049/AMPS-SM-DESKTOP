@@ -48,52 +48,75 @@ function parseAnalyserLine(raw, protocol = "auto") {
   if (!s) return null;
   const proto = String(protocol || "auto").toLowerCase();
 
-  // 1) Bracketed ((...)) or (...)
-  if (proto === "brackets" || proto === "auto") {
-    const md = /\(\(([^)]+)\)\)/.exec(s) || /\(([^)]+)\)/.exec(s);
-    if (md) {
-      const inner = md[1];
+  // 0) Explicit analyzer busy / cleaning / waiting / zeroed status frames
+  if (/\b(WAIT|TEST|CLEAN|BUSY|ZERO|READY|START)\b/i.test(s) && !/[1-9]\.[0-9]/.test(s)) {
+    return { fat: 0, snf: 0, clr: 0, water: 0, waiting: true };
+  }
+
+  // 1) Bracketed ((...)) or (...) — ALWAYS scan ALL matches and pick the LAST (newest) frame!
+  if (proto === "brackets" || proto === "auto" || proto === "ascii_cont" || proto === "ascii") {
+    const allBrackets = [];
+    const reDouble = /\(\(([^)]+)\)\)/g;
+    let m;
+    while ((m = reDouble.exec(s)) !== null) allBrackets.push(m[1]);
+    if (!allBrackets.length) {
+      const reSingle = /\(([^()]+)\)/g;
+      while ((m = reSingle.exec(s)) !== null) allBrackets.push(m[1]);
+    }
+    for (let i = allBrackets.length - 1; i >= 0; i--) {
+      const inner = allBrackets[i].trim();
       const dig = inner.replace(/\D+/g, "");
-      if (dig.length >= 16 && !inner.includes(".") && !inner.includes(",")) {
-        const b = decodeBcd16(dig);
+      if (dig.length >= 12 && !inner.includes(".") && !inner.includes(",")) {
+        const b = decodeBcd16(dig.padEnd(16, "0"));
         if (b) return b;
       }
       const nums = (inner.match(/[0-9]+(?:\.[0-9]+)?/g) || []).map(Number).filter((x) => !Number.isNaN(x));
       if (nums.length >= 2) {
-        return { fat: nums[0], snf: nums[1], clr: nums[2] || 0, water: nums[3] || 0, waiting: false };
+        if (nums[0] === 0 && nums[1] === 0) return { fat: 0, snf: 0, clr: 0, water: 0, waiting: true };
+        if (nums[0] > 0 && nums[0] <= 15 && nums[1] > 0 && nums[1] <= 15) {
+          return { fat: nums[0], snf: nums[1], clr: nums[2] || 0, water: nums[3] || 0, waiting: false };
+        }
       }
     }
   }
 
-  // 2) 8-byte BCD hex
+  // 2) 8-byte BCD hex / packed 16-digit string — scan from RIGHT to LEFT for the newest reading!
   if (proto === "bcd_8" || proto === "bcd_stream" || proto === "auto") {
     const hx = s.replace(/[^0-9a-fA-F]/g, "");
-    const looksHex = proto !== "auto" || /^(?:[0-9a-fA-F]{2}[\s:-]*){8,}$/.test(s);
+    const looksHex = proto !== "auto" || (!s.includes(".") && !s.includes(",") && hx.length >= 16);
     if (hx.length >= 16 && looksHex) {
-      for (let idx = 0; idx <= hx.length - 16; idx += 2) {
+      for (let idx = hx.length - 16; idx >= 0; idx -= 1) {
         const b = decodeBcd16(hx.slice(idx, idx + 16));
         if (b) return b;
       }
     }
   }
 
-  // 3) Labeled ASCII
-  const fm = /(?:FAT|F)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(s);
-  const sm = /(?:SNF|S)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(s);
-  const cm = /(?:CLR|LR|C)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(s);
-  const wm = /(?:WATER|WTR|WAT|W)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(s);
-  if (fm && sm) {
-    const fv = parseFloat(fm[1]) || 0;
-    const sv = parseFloat(sm[1]) || 0;
-    if (fv > 0 && sv > 0) {
-      return { fat: fv, snf: sv, clr: cm ? (parseFloat(cm[1]) || 0) : 0, water: wm ? (parseFloat(wm[1]) || 0) : 0, waiting: false };
+  // 3) Labeled ASCII — take the LAST occurrence of each label in the buffer
+  const lastNum = (re) => {
+    let hit = null;
+    let m;
+    while ((m = re.exec(s)) !== null) hit = parseFloat(m[1]);
+    return hit;
+  };
+  const fv = lastNum(/(?:FAT|F)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/gi);
+  const sv = lastNum(/(?:SNF|S)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/gi);
+  const cv = lastNum(/(?:CLR|LR|C)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/gi);
+  const wv = lastNum(/(?:WATER|WTR|WAT|W)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/gi);
+  if (fv !== null && sv !== null) {
+    if (fv === 0 && sv === 0) return { fat: 0, snf: 0, clr: 0, water: 0, waiting: true };
+    if (fv > 0 && fv <= 15 && sv > 0 && sv <= 15) {
+      return { fat: fv, snf: sv, clr: cv !== null ? cv : 0, water: wv !== null ? wv : 0, waiting: false };
     }
   }
 
-  // 4) Positional fallback
+  // 4) Positional numeric fallback
   const nums = (s.match(/[0-9]+(?:\.[0-9]+)?/g) || []).map(Number).filter((x) => !Number.isNaN(x));
   if (nums.length >= 2) {
-    return { fat: nums[0], snf: nums[1], clr: nums[2] || 0, water: nums[3] || 0, waiting: false };
+    if (nums[0] === 0 && nums[1] === 0) return { fat: 0, snf: 0, clr: 0, water: 0, waiting: true };
+    if (nums[0] > 0 && nums[0] <= 15 && nums[1] > 0 && nums[1] <= 15) {
+      return { fat: nums[0], snf: nums[1], clr: nums[2] || 0, water: nums[3] || 0, waiting: false };
+    }
   }
   return null;
 }
@@ -108,8 +131,14 @@ class HardwareManager extends EventEmitter {
       analyser: { type: "none", handle: null, status: "disconnected", target: "", baud: 2400, reconnectTimer: null, manualDisconnect: false }
     };
     this.consoleLogs = [];
-    this.lastReadings = { weight: "", fat: "", snf: "", clr: "", water: "", updatedAt: "" };
+    this.lastReadings = { weight: "", fat: "", snf: "", clr: "", water: "", updatedAt: "", awaitingNewTest: false };
     this.demoMode = false;
+
+    // Smart continuous-analyzer tracking (prevents stale test echo on REIL/Ekomilk)
+    this._lastAnalyserSig = "";
+    this._lastAnalyserRxAt = 0;
+    this._awaitingNewTest = false;
+    this._pendingMultiLine = { fat: null, snf: null, clr: null, water: null, updatedAt: 0 };
   }
 
   getPresets() {
@@ -120,7 +149,7 @@ class HardwareManager extends EventEmitter {
     const ts = new Date().toTimeString().slice(0, 8);
     const entry = `[${ts}] ${tag}: ${String(line || "").trim()}`;
     this.consoleLogs.unshift(entry);
-    if (this.consoleLogs.length > 150) this.consoleLogs.length = 150;
+    if (this.consoleLogs.length > 180) this.consoleLogs.length = 180;
     this.emit("console", entry);
   }
 
@@ -139,10 +168,11 @@ class HardwareManager extends EventEmitter {
         connected: this.connections.analyser.status.startsWith("connected")
       },
       demoMode: this.demoMode,
-      lastReadings: this.lastReadings,
+      awaitingNewTest: this._awaitingNewTest,
+      lastReadings: Object.assign({}, this.lastReadings, { awaitingNewTest: this._awaitingNewTest }),
       serialAvailable: !!SerialPort,
       serialLoadError,
-      logs: this.consoleLogs.slice(0, 60)
+      logs: this.consoleLogs.slice(0, 80)
     };
   }
 
@@ -180,6 +210,41 @@ class HardwareManager extends EventEmitter {
     }
   }
 
+  flushPort(kind) {
+    const slot = this.connections[kind];
+    if (slot && slot.type === "serial" && slot.handle && slot.handle.isOpen) {
+      try { slot.handle.flush(() => {}); } catch (_e) {}
+    }
+  }
+
+  /**
+   * Arm analyzer for the next milk test (called automatically after Save/Print/Tare or manually via Next Sample).
+   * Flushes OS serial buffer and suppresses rapid echoes of the previous completed test until a new test arrives.
+   */
+  armNextSample(reason = "next") {
+    const cfg = this.getConfig();
+    this.flushPort("analyser");
+    this._pendingMultiLine = { fat: null, snf: null, clr: null, water: null, updatedAt: 0 };
+    if (cfg.analyserIgnoreRepeats !== false) {
+      this._awaitingNewTest = true;
+      this.lastReadings.awaitingNewTest = true;
+      this.appendLog("ANALYSER", `Armed for next test (${reason}) — ignoring repeated echo of [${this._lastAnalyserSig || "none"}]`);
+      this.emit("state", this.getState());
+    }
+    return this.getState();
+  }
+
+  /** Force-accept the next frame even if identical to the previous farmer's reading */
+  forceAcceptNext() {
+    this._awaitingNewTest = false;
+    this._lastAnalyserSig = "";
+    this.lastReadings.awaitingNewTest = false;
+    this.flushPort("analyser");
+    this.appendLog("ANALYSER", "Accepting next incoming reading (repeat filter cleared).");
+    this.emit("state", this.getState());
+    return this.getState();
+  }
+
   async connectSerial(kind, comPath, baudRate) {
     if (!["scale", "analyser"].includes(kind)) throw new Error("Invalid hardware kind");
     if (!SerialPort) throw new Error(`SerialPort driver unavailable: ${serialLoadError || "install serialport"}`);
@@ -193,9 +258,16 @@ class HardwareManager extends EventEmitter {
     slot.baud = baud;
     slot.type = "serial";
 
+    if (kind === "analyser") {
+      this._awaitingNewTest = false;
+      this._lastAnalyserSig = "";
+      this._lastAnalyserRxAt = 0;
+      this._pendingMultiLine = { fat: null, snf: null, clr: null, water: null, updatedAt: 0 };
+    }
+
     return new Promise((resolve, reject) => {
       try {
-        const port = new SerialPort({ path: comPath, baudRate: baud, autoOpen: false });
+        const port = new SerialPort({ path: comPath, baudRate: baud, dataBits: 8, stopBits: 1, parity: "none", autoOpen: false });
         slot.handle = port;
 
         const cfg = this.getConfig();
@@ -207,6 +279,7 @@ class HardwareManager extends EventEmitter {
           let hexTimer = null;
           port.on("data", (buf) => {
             hexBuf += Buffer.from(buf).toString("hex").toUpperCase();
+            if (hexBuf.length > 64) hexBuf = hexBuf.slice(-32);
             if (hexBuf.length >= 16) {
               const out = hexBuf;
               hexBuf = "";
@@ -224,27 +297,52 @@ class HardwareManager extends EventEmitter {
             }
           });
         } else {
+          // Real-time frame extractor: extracts complete `((...))`, `(...)`, CR, or LF frames IMMEDIATELY
+          // so continuous REIL / Ekomilk streams without newlines NEVER clog rxBuf with stale tests!
           let rxBuf = "";
           let idleTimer = null;
           const flushChunk = (txt) => {
             const clean = String(txt || "").replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").trim();
             if (clean) this._handleIncomingLine(kind, clean);
           };
+
           port.on("data", (buf) => {
             rxBuf += Buffer.from(buf).toString("utf8");
-            if (rxBuf.length > 4096) rxBuf = rxBuf.slice(-1024);
-            const parts = rxBuf.split(/[\r\n]+/);
-            rxBuf = parts.pop() || "";
-            for (const part of parts) {
-              flushChunk(part);
+            if (rxBuf.length > 512) rxBuf = rxBuf.slice(-256);
+
+            // 1) Immediate bracketed frame extraction for analyzers (e.g. REIL / Ekomilk / Essae continuous)
+            if (kind === "analyser" && rxBuf.includes(")")) {
+              const endIdx = rxBuf.lastIndexOf(")");
+              const startDouble = rxBuf.lastIndexOf("((", endIdx);
+              const startSingle = rxBuf.lastIndexOf("(", endIdx);
+              const startIdx = startDouble >= 0 ? startDouble : startSingle;
+              if (startIdx >= 0) {
+                const frame = rxBuf.slice(startIdx, endIdx + 1);
+                rxBuf = rxBuf.slice(endIdx + 1);
+                if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+                flushChunk(frame);
+              } else {
+                rxBuf = rxBuf.slice(endIdx + 1);
+              }
             }
+
+            // 2) Line-delimited CR / LF extraction (keep only the newest complete line if burst arrives)
+            if (/[\r\n]/.test(rxBuf)) {
+              const parts = rxBuf.split(/[\r\n]+/);
+              rxBuf = parts.pop() || "";
+              for (const part of parts) {
+                flushChunk(part);
+              }
+            }
+
+            // 3) Idle-flush fallback for non-delimited packets
             if (idleTimer) clearTimeout(idleTimer);
             if (rxBuf.trim().length > 0) {
               idleTimer = setTimeout(() => {
                 const rem = rxBuf;
                 rxBuf = "";
                 flushChunk(rem);
-              }, 260);
+              }, 240);
             }
           });
         }
@@ -273,6 +371,10 @@ class HardwareManager extends EventEmitter {
             reject(err);
             return;
           }
+          // Assert DTR/RTS and flush stale OS serial buffer immediately on open
+          try { port.set({ dtr: true, rts: true }, () => {}); } catch (_e) {}
+          try { port.flush(() => {}); } catch (_e) {}
+
           this._setStatus(kind, `connected:${comPath} (${baud})`);
           const latest = this.getConfig();
           if (kind === "scale") {
@@ -319,7 +421,8 @@ class HardwareManager extends EventEmitter {
 
       sock.on("data", (chunk) => {
         buf += chunk.toString("utf8");
-        const parts = buf.split(/\r?\n/);
+        if (buf.length > 512) buf = buf.slice(-256);
+        const parts = buf.split(/[\r\n]+/);
         buf = parts.pop() || "";
         for (const ln of parts) {
           if (ln.trim()) this._handleIncomingLine(kind, ln.trim());
@@ -382,41 +485,111 @@ class HardwareManager extends EventEmitter {
     }
   }
 
+  _tryAccumulateMultiLine(cleanLine) {
+    const nowMs = Date.now();
+    if (nowMs - this._pendingMultiLine.updatedAt > 2000) {
+      this._pendingMultiLine = { fat: null, snf: null, clr: null, water: null, updatedAt: nowMs };
+    }
+    let touched = false;
+    const fm = /(?:^|[\s,;])(?:FAT|F)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(cleanLine);
+    const sm = /(?:^|[\s,;])(?:SNF|S)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(cleanLine);
+    const cm = /(?:^|[\s,;])(?:CLR|LR|C)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(cleanLine);
+    const wm = /(?:^|[\s,;])(?:WATER|WTR|WAT|W)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)/i.exec(cleanLine);
+    if (fm) { this._pendingMultiLine.fat = parseFloat(fm[1]); touched = true; }
+    if (sm) { this._pendingMultiLine.snf = parseFloat(sm[1]); touched = true; }
+    if (cm) { this._pendingMultiLine.clr = parseFloat(cm[1]); touched = true; }
+    if (wm) { this._pendingMultiLine.water = parseFloat(wm[1]); touched = true; }
+    if (touched) this._pendingMultiLine.updatedAt = nowMs;
+
+    if (this._pendingMultiLine.fat > 0 && this._pendingMultiLine.snf > 0) {
+      const res = {
+        fat: this._pendingMultiLine.fat,
+        snf: this._pendingMultiLine.snf,
+        clr: this._pendingMultiLine.clr || 0,
+        water: this._pendingMultiLine.water || 0,
+        waiting: false
+      };
+      this._pendingMultiLine = { fat: null, snf: null, clr: null, water: null, updatedAt: 0 };
+      return res;
+    }
+    return null;
+  }
+
   _handleIncomingLine(kind, cleanLine) {
     if (!cleanLine) return;
-    this.appendLog(`RX-${kind.toUpperCase()}`, cleanLine);
+    const nowMs = Date.now();
     const nowS = new Date().toTimeString().slice(0, 8);
+
     if (kind === "scale") {
+      this.appendLog("RX-SCALE", cleanLine);
       const m = /[0-9]+(?:\.[0-9]+)?/.exec(cleanLine);
       if (m) {
         this.lastReadings.weight = parseFloat(m[0]).toFixed(3);
         this.lastReadings.updatedAt = nowS;
       }
       this.emit("data", { kind: "scale", line: cleanLine, parsed: { weight: this.lastReadings.weight } });
-    } else if (kind === "analyser") {
+      return;
+    }
+
+    if (kind === "analyser") {
+      const gapMs = this._lastAnalyserRxAt > 0 ? (nowMs - this._lastAnalyserRxAt) : 999999;
+      this._lastAnalyserRxAt = nowMs;
+
       const cfg = this.getConfig();
       const preset = ANALYSER_PRESETS.find((x) => x.key === (cfg.analyserPreset || "universal_auto")) || ANALYSER_PRESETS[0];
-      const parsed = parseAnalyserLine(cleanLine, preset.protocol);
-      let forwardLine = cleanLine;
+      let parsed = parseAnalyserLine(cleanLine, preset.protocol);
+      if (!parsed) parsed = this._tryAccumulateMultiLine(cleanLine);
+
+      // Zero / waiting / testing frame resets anti-repeat latch so next real result is guaranteed to populate!
+      if (parsed && parsed.waiting) {
+        this.appendLog("RX-ANALYSER", `${cleanLine} [WAITING / NEW TEST]`);
+        this._awaitingNewTest = false;
+        this._lastAnalyserSig = "";
+        this.lastReadings.awaitingNewTest = false;
+        return;
+      }
+
       if (parsed && !parsed.waiting) {
+        const sig = `${parsed.fat.toFixed(2)}|${parsed.snf.toFixed(2)}|${parsed.clr.toFixed(1)}`;
+        const ignoreRepeats = cfg.analyserIgnoreRepeats !== false;
+
+        // If armed for next test AND the machine is rapidly echoing the EXACT previous test (gap < 5s), ignore echo!
+        if (ignoreRepeats && this._awaitingNewTest && sig === this._lastAnalyserSig && gapMs < 5000) {
+          return;
+        }
+
+        // New test value arrived (or >= 5s test-cycle gap elapsed): unlock & forward fresh reading!
+        this._awaitingNewTest = false;
+        this._lastAnalyserSig = sig;
         this.lastReadings.fat = parsed.fat.toFixed(2);
         this.lastReadings.snf = parsed.snf.toFixed(2);
         this.lastReadings.clr = parsed.clr.toFixed(1);
         this.lastReadings.water = parsed.water.toFixed(1);
         this.lastReadings.updatedAt = nowS;
-        forwardLine = `FAT:${parsed.fat.toFixed(2)} SNF:${parsed.snf.toFixed(2)} CLR:${parsed.clr.toFixed(1)} WATER:${parsed.water.toFixed(1)}`;
+        this.lastReadings.awaitingNewTest = false;
+
+        const forwardLine = `FAT:${parsed.fat.toFixed(2)} SNF:${parsed.snf.toFixed(2)} CLR:${parsed.clr.toFixed(1)} WATER:${parsed.water.toFixed(1)}`;
+        this.appendLog("RX-ANALYSER", `${cleanLine} -> ${forwardLine}`);
+        this.emit("data", { kind: "analyser", line: forwardLine, raw: cleanLine, parsed });
+      } else {
+        this.appendLog("RX-ANALYSER", cleanLine);
       }
-      this.emit("data", { kind: "analyser", line: forwardLine, raw: cleanLine, parsed });
     }
   }
 
   triggerDemoReading() {
     this.demoMode = true;
+    this._awaitingNewTest = false;
     const nowS = new Date().toTimeString().slice(0, 8);
-    this.lastReadings = { weight: "12.500", fat: "4.50", snf: "8.55", clr: "28.5", water: "0.0", updatedAt: nowS };
-    this.appendLog("DEMO", "Injected Sample -> Weight 12.500 L | FAT 4.50 | SNF 8.55 | CLR 28.5");
-    this.emit("data", { kind: "scale", line: "+012.500 Lt", parsed: { weight: "12.500" } });
-    this.emit("data", { kind: "analyser", line: "FAT:4.50 SNF:8.55 CLR:28.5 WATER:0.0", parsed: { fat: 4.5, snf: 8.55, clr: 28.5, water: 0 } });
+    const f = (3.8 + Math.random() * 1.6).toFixed(2);
+    const s = (8.1 + Math.random() * 0.7).toFixed(2);
+    const c = (27.5 + Math.random() * 1.8).toFixed(1);
+    const w = (4.5 + Math.random() * 9.5).toFixed(3);
+    this.lastReadings = { weight: w, fat: f, snf: s, clr: c, water: "0.0", updatedAt: nowS, awaitingNewTest: false };
+    this._lastAnalyserSig = `${f}|${s}|${c}`;
+    this.appendLog("DEMO", `Sample -> Weight ${w} L | FAT ${f} | SNF ${s} | CLR ${c}`);
+    this.emit("data", { kind: "scale", line: `+0${w} Lt`, parsed: { weight: w } });
+    this.emit("data", { kind: "analyser", line: `FAT:${f} SNF:${s} CLR:${c} WATER:0.0`, parsed: { fat: Number(f), snf: Number(s), clr: Number(c), water: 0 } });
     return this.lastReadings;
   }
 

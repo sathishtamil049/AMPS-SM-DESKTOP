@@ -51,7 +51,8 @@ function defaultConfig() {
     analyserTcpPort: 5002,
     thermalPrinter: "",
     thermalWidth: "2inch",
-    thermalPrintEngine: "win_gdi",
+    thermalPrintEngine: "auto_smart",
+    analyserIgnoreRepeats: true,
     fontScale2Inch: 11.5,
     fontScale4Inch: 12.5,
     a4Printer: "",
@@ -137,6 +138,9 @@ hwManager.on("data", (p) => {
 });
 hwManager.on("console", (line) => {
   broadcastToShellAndHw("hw:console", line);
+});
+hwManager.on("state", (st) => {
+  broadcastToShellAndHw("hw:state-update", st);
 });
 
 function layoutErpView() {
@@ -422,12 +426,65 @@ ipcMain.handle("hw:state", () => hwManager.getState());
 ipcMain.handle("hw:connect-serial", (_ev, p) => hwManager.connectSerial(p.kind, p.comPath, p.baud));
 ipcMain.handle("hw:connect-tcp", (_ev, p) => hwManager.connectTcp(p.kind, p.host, p.port));
 ipcMain.handle("hw:disconnect", (_ev, p) => hwManager.disconnect(p.kind));
-ipcMain.handle("hw:send", (_ev, p) => hwManager.sendCommand(p.kind, p.cmd));
+ipcMain.handle("hw:send", (_ev, p) => {
+  const ok = hwManager.sendCommand(p.kind, p.cmd);
+  if (p && p.kind === "scale") hwManager.armNextSample("scale_tare");
+  return ok;
+});
+ipcMain.handle("hw:next-sample", () => hwManager.armNextSample("manual_next"));
+ipcMain.handle("hw:accept-next", () => hwManager.forceAcceptNext());
 ipcMain.handle("hw:demo", () => hwManager.triggerDemoReading());
 
 ipcMain.handle("print:list-printers", () => printHost.listPrinters(mainWindow));
 ipcMain.handle("print:status", () => printHost.getStatus());
-ipcMain.handle("print:thermal", (_ev, p) => printHost.printThermalText(p.widthMode, p.title, p.text));
+ipcMain.handle("print:thermal", (_ev, p) => {
+  if (p && String(p.title || "").toLowerCase().includes("bill")) {
+    hwManager.armNextSample("bill_printed");
+  }
+  return printHost.printThermalText(p.widthMode, p.title, p.text);
+});
+ipcMain.handle("print:test-shift", (_ev, p) => {
+  const w = (p && p.widthMode) || getConfig().thermalWidth || "2inch";
+  const is2 = String(w).includes("2");
+  const sep = "-".repeat(is2 ? 32 : 48);
+  const sample = is2 ? [
+    "VRPD-19 KOOVADU MPCS (AAVIN)",
+    sep,
+    "SHIFT SUMMARY (AM)        Rec:7",
+    "PER: 2026-12-29            M:1",
+    sep,
+    "M.C   Ltr   F   S   R/L    Total",
+    sep,
+    "1     5.5 4.3 8.1 39.20   215.60",
+    "8     8.2 4.5 8.4 41.10   337.02",
+    "18    4.0 4.1 8.0 37.80   151.20",
+    "29    6.5 4.4 8.2 40.00   260.00",
+    "30    3.2 5.1 8.5 44.50   142.40",
+    "56    5.5 4.3 8.0 39.05   214.77",
+    "68   10.5 4.2 8.3 39.50   414.75",
+    sep,
+    "TOTAL LTR: 43.40  AMT: Rs.1735.74",
+    sep
+  ].join("\n") : [
+    "VRPD-19 KOOVADU MPCS (AAVIN)",
+    sep,
+    "SHIFT SUMMARY (AM)                2026-12-29",
+    sep,
+    "M.C  Name          Ltr    F    S    R/L    Total",
+    sep,
+    "1    VENKATESAN    5.50  4.3  8.1  39.20   215.60",
+    "8    S.ANITHA      8.20  4.5  8.4  41.10   337.02",
+    "18   KATHAYEE      4.00  4.1  8.0  37.80   151.20",
+    "29   MURUGADOSS    6.50  4.4  8.2  40.00   260.00",
+    "30   KANAGAMBARAM  3.20  5.1  8.5  44.50   142.40",
+    "56   TAMILSELVI    5.50  4.3  8.0  39.05   214.77",
+    "68   SAKTHIVEL    10.50  4.2  8.3  39.50   414.75",
+    sep,
+    "GRAND TOTAL LTR: 43.400   AMT: Rs.1735.74",
+    sep
+  ].join("\n");
+  return printHost.printThermalText(w, "Shift Summary Test (7 Rows)", sample);
+});
 ipcMain.handle("print:html", (_ev, p) => printHost.printHtmlDocument(p.title, p.html, p.kind || "a4"));
 ipcMain.handle("print:page", (_ev, p) => printHost.printCurrentErpPage(p.title));
 ipcMain.handle("print:test-thermal", (_ev, p) => {

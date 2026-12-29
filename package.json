@@ -1,7 +1,7 @@
 {
   "name": "amps-sm-desktop",
-  "version": "1.1.0",
-  "buildCode": 3,
+  "version": "1.1.1",
+  "buildCode": 4,
   "description": "AMPS-SM Milk Procurement & Dairy Management ERP \u2014 Windows Desktop with Persistent COM Hardware Manager & Silent PrintHost",
   "main": "src/main.js",
   "author": "SMIT Park / VRPD-19 Koovadu MPCS",

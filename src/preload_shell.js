@@ -22,6 +22,9 @@ contextBridge.exposeInMainWorld("AmpsShellApi", {
   disconnectHw: (kind) => ipcRenderer.invoke("hw:disconnect", { kind }),
   sendHwCmd: (kind, cmd) => ipcRenderer.invoke("hw:send", { kind, cmd }),
   triggerDemoReading: () => ipcRenderer.invoke("hw:demo"),
+  armNextSample: () => ipcRenderer.invoke("hw:next-sample"),
+  acceptNextSample: () => ipcRenderer.invoke("hw:accept-next"),
+  testShiftPrint: (widthMode) => ipcRenderer.invoke("print:test-shift", { widthMode }),
 
   // PrintHost
   listPrinters: () => ipcRenderer.invoke("print:list-printers"),
