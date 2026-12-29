@@ -611,7 +611,7 @@ class PrintHostService {
         res.end(JSON.stringify({
           ok: true,
           service: "AMPS-SM PrintHost",
-          version: "1.2.0",
+          version: "1.2.1",
           printHost: this.getStatus(),
           hardware: hwManager ? hwManager.getState() : null
         }));

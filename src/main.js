@@ -27,6 +27,21 @@ let isCounterLocked = false;
 let tray = null;
 let isQuitting = false;
 let currentZoom = 0;
+let desktopSession = {
+  checked: false,
+  logged_in: false,
+  username: "",
+  full_name: "",
+  role: "",
+  is_superadmin: false,
+  is_demo: false,
+  can_procurement: true,
+  can_add: true,
+  can_desktop_exe: true,
+  can_hardware_serial: true,
+  can_offline_counter: true,
+  plan: { is_tenant: false, society_code: "", society_name: "", plan_code: "enterprise", plan_name: "", status: "active", expires_at: "", read_only: false, features: {} }
+};
 
 function getConfigPath() {
   return path.join(app.getPath("userData"), "amps_desktop_config.json");
@@ -58,7 +73,11 @@ function defaultConfig() {
     a4Printer: "",
     silentPrint: true,
     lockPinHash: "",
-    idleLockMinutes: 0
+    idleLockMinutes: 0,
+    lastAllowedOffline: true,
+    lastAllowedHardware: true,
+    lastPlanName: "",
+    lastPlanReadOnly: false
   };
 }
 
@@ -131,7 +150,15 @@ hwManager.on("status", (p) => {
   broadcastToErp("hw:status", p);
   if (p && p.kind) dispatchSerialToErpMainWorld("status", p.kind, p.status);
 });
+function isHardwareAutoFillAllowed() {
+  if (desktopSession.checked && desktopSession.logged_in) {
+    return !!desktopSession.can_hardware_serial;
+  }
+  return getConfig().lastAllowedHardware !== false;
+}
+
 hwManager.on("data", (p) => {
+  if (!isHardwareAutoFillAllowed()) return;
   broadcastToShellAndHw("hw:data", p);
   broadcastToErp("hw:data", p);
   if (p && p.kind && p.line) dispatchSerialToErpMainWorld("data", p.kind, p.line);
@@ -250,10 +277,12 @@ function createMainWindow() {
     pushNavState();
     syncHwStatusToErp();
     setTimeout(syncHwStatusToErp, 450);
-    const curU = (erpView.webContents.getURL() || "").toLowerCase();
-    if (curU.includes("/procurement") || curU.includes("/dashboard") || curU.includes("/members")) {
-      setTimeout(() => syncOfflineCatalogFromErp().catch(() => {}), 1500);
-    }
+    syncDesktopSessionFromErp().then((sess) => {
+      const curU = (erpView.webContents.getURL() || "").toLowerCase();
+      if (sess && sess.logged_in && sess.can_offline_counter && (curU.includes("/procurement") || curU.includes("/dashboard") || curU.includes("/members"))) {
+        setTimeout(() => syncOfflineCatalogFromErp().catch(() => {}), 1200);
+      }
+    }).catch(() => {});
   });
   erpView.webContents.on("did-navigate", pushNavState);
   erpView.webContents.on("did-navigate-in-page", pushNavState);
@@ -556,7 +585,127 @@ function setCounterLocked(locked) {
   broadcastToShellAndHw("lock:state", { locked: isCounterLocked, pinEnabled: !!getConfig().lockPinHash });
 }
 
+async function syncDesktopSessionFromErp() {
+  if (!erpView || !erpView.webContents || erpView.webContents.isDestroyed()) {
+    return desktopSession;
+  }
+  try {
+    const res = await erpView.webContents.executeJavaScript(`(async function(){
+      try {
+        const r = await fetch("/api/desktop/session-status", { credentials: "same-origin" });
+        if (r.status === 404) return { ok: true, legacy_server: true };
+        if (!r.ok) return { ok: false, status: r.status };
+        return await r.json();
+      } catch (e) { return { ok: false, error: e.message }; }
+    })();`, true);
+
+    if (res && res.legacy_server) {
+      // Backward compatible with pre-v2.11.2 servers
+      desktopSession = Object.assign({}, desktopSession, {
+        checked: false,
+        can_desktop_exe: true,
+        can_hardware_serial: true,
+        can_offline_counter: true
+      });
+      broadcastToShellAndHw("session:status", desktopSession);
+      return desktopSession;
+    }
+
+    if (res && res.ok) {
+      const wasLoggedIn = !!desktopSession.logged_in;
+      desktopSession = Object.assign({}, desktopSession, res, { checked: true });
+      if (desktopSession.logged_in) {
+        const curCfg = getConfig();
+        const nextOff = !!desktopSession.can_offline_counter;
+        const nextHw = !!desktopSession.can_hardware_serial;
+        const pName = String((desktopSession.plan && desktopSession.plan.plan_name) || "");
+        const pRo = !!(desktopSession.plan && desktopSession.plan.read_only);
+        if (
+          curCfg.lastAllowedOffline !== nextOff ||
+          curCfg.lastAllowedHardware !== nextHw ||
+          curCfg.lastPlanName !== pName ||
+          curCfg.lastPlanReadOnly !== pRo
+        ) {
+          saveConfig(Object.assign({}, curCfg, {
+            lastAllowedOffline: nextOff,
+            lastAllowedHardware: nextHw,
+            lastPlanName: pName,
+            lastPlanReadOnly: pRo
+          }));
+        }
+        // Close offline window immediately if user switched to a locked role/plan/expired session
+        if (!nextOff && offlineWindow && !offlineWindow.isDestroyed()) {
+          offlineWindow.close();
+        }
+      } else if (wasLoggedIn && offlineWindow && !offlineWindow.isDestroyed()) {
+        // Keep offline window usable only if last authorized session permitted it
+        if (getConfig().lastAllowedOffline === false) offlineWindow.close();
+      }
+      broadcastToShellAndHw("session:status", desktopSession);
+    }
+  } catch (_e) {}
+  return desktopSession;
+}
+
+function getOfflineAccessDenialReason() {
+  const cfg = getConfig();
+  if (desktopSession.checked && desktopSession.logged_in) {
+    const p = desktopSession.plan || {};
+    if (p.read_only) {
+      return {
+        title: "Subscription Expired (Read-Only Mode)",
+        detail: `Your society subscription (${p.plan_name || "Plan"}) expired on ${p.expires_at || "recent date"}. Renew in My Plan & Limits to resume Offline Counter entries.`,
+        showUpgrade: true
+      };
+    }
+    if (!desktopSession.can_desktop_exe) {
+      return {
+        title: "Pro Plan Required for Offline SQLite Counter",
+        detail: `Windows Desktop Offline SQLite Counter is not included in your current ${p.plan_name || "Basic/Standard"} plan. Upgrade to Pro or Enterprise in My Plan & Limits to unlock Offline Counter & Sync.`,
+        showUpgrade: true
+      };
+    }
+    if (!desktopSession.can_procurement || !desktopSession.can_add) {
+      return {
+        title: "Role Permission Required",
+        detail: `Your role (${String(desktopSession.role || "viewer").toUpperCase()}) does not have Milk Procurement Add permission. Contact your Society Admin to enable procurement access.`,
+        showUpgrade: false
+      };
+    }
+    return null;
+  }
+  // When offline or not yet signed in, honor the last verified plan/role entitlement
+  if (cfg.lastAllowedOffline === false) {
+    return {
+      title: cfg.lastPlanReadOnly ? "Subscription Expired (Read-Only)" : "Offline Counter Locked",
+      detail: cfg.lastPlanReadOnly
+        ? "Your society subscription is in Read-Only mode. Sign in and renew your plan to unlock the Offline Counter."
+        : `Offline Counter is not enabled for your last signed-in account (${cfg.lastPlanName || "Basic/Standard Plan"} or non-procurement role). Sign in with an authorized Pro/Enterprise procurement account.`,
+      showUpgrade: true
+    };
+  }
+  return null;
+}
+
 function openOfflineCounterWindow() {
+  const denial = getOfflineAccessDenialReason();
+  if (denial) {
+    const btns = denial.showUpgrade ? ["Open My Plan / Upgrade", "Close"] : ["OK"];
+    dialog.showMessageBox(mainWindow || undefined, {
+      type: "warning",
+      title: denial.title,
+      message: denial.title,
+      detail: denial.detail,
+      buttons: btns,
+      defaultId: 0
+    }).then((r) => {
+      if (denial.showUpgrade && r.response === 0 && erpView && erpView.webContents && !erpView.webContents.isDestroyed()) {
+        const baseUrl = String(getConfig().serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+        erpView.webContents.loadURL(`${baseUrl}/subscription?locked=desktop_exe`);
+      }
+    }).catch(() => {});
+    return;
+  }
   if (offlineWindow && !offlineWindow.isDestroyed()) {
     offlineWindow.show();
     offlineWindow.focus();
@@ -616,6 +765,10 @@ async function syncOfflinePendingToErp() {
   if (!offlineStore || !erpView || !erpView.webContents || erpView.webContents.isDestroyed()) {
     return { ok: false, error: "ERP view not ready." };
   }
+  const denial = getOfflineAccessDenialReason();
+  if (denial) {
+    return { ok: false, error: denial.detail };
+  }
   const pending = offlineStore.getQueue(false);
   if (!pending.length) return { ok: true, synced: 0, message: "No pending offline entries." };
   const payload = JSON.stringify({ items: pending });
@@ -651,7 +804,7 @@ function buildCompactOfflineReceiptText(row, societyName, widthMode) {
     return gap >= 1 ? (l + " ".repeat(gap) + r).slice(0, cols) : `${l} ${r}`.slice(0, cols);
   };
   return [
-    String(societyName || "VRPD-19 KOOVADU MPCS").slice(0, cols),
+    String(societyName || "DAIRY SOCIETY").slice(0, cols),
     "MILK PROCUREMENT RECEIPT (OFFLINE)",
     rule,
     pair(`DATE:${row.proc_date}`, `SHIFT:${row.shift}`),
@@ -687,6 +840,8 @@ ipcMain.handle("offline:clear-synced", () => {
 });
 ipcMain.handle("offline:add", async (_ev, entry) => {
   if (!offlineStore) return { ok: false, error: "Offline DB not ready" };
+  const denial = getOfflineAccessDenialReason();
+  if (denial) return { ok: false, error: denial.detail };
   const row = offlineStore.addOfflineEntry(entry || {});
   const sum = offlineStore.getSummary();
   broadcastToShellAndHw("offline:summary", sum);
@@ -707,6 +862,17 @@ ipcMain.handle("offline:reprint", async (_ev, uuid) => {
 });
 ipcMain.handle("offline:sync-catalog", () => syncOfflineCatalogFromErp());
 ipcMain.handle("offline:sync-pending", () => syncOfflinePendingToErp());
+ipcMain.handle("session:status", () => desktopSession);
+ipcMain.handle("session:refresh", () => syncDesktopSessionFromErp());
+ipcMain.on("ui:open-subscription", (_ev, lockedKey) => {
+  if (erpView && erpView.webContents && !erpView.webContents.isDestroyed()) {
+    const baseUrl = String(getConfig().serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, "");
+    const q = lockedKey ? `?locked=${encodeURIComponent(String(lockedKey))}` : "";
+    erpView.webContents.loadURL(`${baseUrl}/subscription${q}`);
+    if (hwWindow && !hwWindow.isDestroyed()) hwWindow.hide();
+    if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); }
+  }
+});
 
 ipcMain.handle("lock:state", () => ({ locked: isCounterLocked, pinEnabled: !!getConfig().lockPinHash }));
 ipcMain.handle("lock:set-pin", (_ev, rawPin) => {

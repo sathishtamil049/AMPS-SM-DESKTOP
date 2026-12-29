@@ -136,12 +136,35 @@ function applyPrintStatus(ps) {
   txt.textContent = ps.running ? `PrintHost: ${pName}` : "PrintHost: Off";
 }
 
+let LAST_OFFLINE_SUM = { pendingCount: 0 };
+let LAST_SESS_ST = null;
+
 function applyOfflineBadge(sum) {
+  if (sum) LAST_OFFLINE_SUM = sum;
   const btn = document.getElementById("btnOffline");
-  if (!btn || !sum) return;
-  const pen = Number(sum.pendingCount || 0);
-  btn.textContent = `⚡ Offline (${pen})`;
-  btn.classList.toggle("warn", pen > 0);
+  if (!btn) return;
+  const pen = Number((LAST_OFFLINE_SUM && LAST_OFFLINE_SUM.pendingCount) || 0);
+  const sess = LAST_SESS_ST;
+  const isLocked = !!(sess && sess.checked && sess.logged_in && !sess.can_offline_counter);
+  const isRo = !!(sess && sess.checked && sess.logged_in && sess.plan && sess.plan.read_only);
+  if (isRo) {
+    btn.textContent = "🔒 Read-Only";
+    btn.classList.add("warn");
+    btn.title = "Subscription expired (Read-Only Mode) — click to renew plan";
+  } else if (isLocked) {
+    btn.textContent = `🔒 Offline (${pen})`;
+    btn.classList.remove("warn");
+    btn.title = "Offline Counter requires Pro/Enterprise plan & Procurement Add permission";
+  } else {
+    btn.textContent = `⚡ Offline (${pen})`;
+    btn.classList.toggle("warn", pen > 0);
+    btn.title = "Open Offline SQLite Milk Collection Counter & Queue";
+  }
+}
+
+function applySessionStatus(sess) {
+  LAST_SESS_ST = sess || null;
+  applyOfflineBadge(LAST_OFFLINE_SUM);
 }
 
 function clearPinBoxes() {
@@ -199,12 +222,14 @@ async function initToolbar() {
   applyPrintStatus(await AmpsShellApi.getPrintHostStatus());
   applyOfflineBadge(await AmpsShellApi.offlineGetSummary());
   applyLockUi(await AmpsShellApi.getLockState());
+  applySessionStatus(await AmpsShellApi.getSessionStatus());
 }
 
 AmpsShellApi.onHardwareStatus((p) => applyHwPill(p.kind, p.status));
 AmpsShellApi.onPrintHostStatus((ps) => applyPrintStatus(ps));
 AmpsShellApi.onOfflineSummary((s) => applyOfflineBadge(s));
 AmpsShellApi.onLockState((st) => applyLockUi(st));
+AmpsShellApi.onSessionStatus((sess) => applySessionStatus(sess));
 AmpsShellApi.onNavState((ns) => {
   document.getElementById("btnBack").disabled = !ns.canGoBack;
   document.getElementById("btnFwd").disabled = !ns.canGoForward;

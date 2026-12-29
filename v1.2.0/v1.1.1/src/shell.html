@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>AMPS-SM Dairy ERP Shell</title>
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  html, body { margin: 0; padding: 0; height: 100%; background: #005344; font-family: 'Segoe UI', system-ui, sans-serif; overflow: hidden; }
+  .bar {
+    height: 46px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px; gap: 6px;
+    background: linear-gradient(90deg, #003D32 0%, #005344 65%, #08745A 100%);
+    border-bottom: 1px solid #002b23; color: #ffffff;
+  }
+  .grp { display: flex; align-items: center; gap: 5px; }
+  .tbtn {
+    border: 1px solid rgba(255,255,255,0.24); background: rgba(255,255,255,0.12);
+    color: #ffffff; border-radius: 8px; padding: 5px 9px; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+    transition: background 0.14s ease;
+  }
+  .tbtn:hover { background: rgba(255,255,255,0.24); }
+  .tbtn:disabled { opacity: 0.4; cursor: default; }
+  .tbtn.warn { background: #d97706; border-color: #fbbf24; color: #ffffff; }
+  .pill {
+    border: 1px solid rgba(255,255,255,0.24); background: rgba(0,0,0,0.18);
+    color: #e2e8f0; border-radius: 999px; padding: 4px 9px; font-size: 11px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .pill:hover { background: rgba(255,255,255,0.18); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+  .pill.on { background: rgba(16, 185, 129, 0.24); border-color: #6ee7b7; color: #ffffff; }
+  .pill.on .dot { background: #34d399; box-shadow: 0 0 6px #34d399; }
+  .pill.warn { background: rgba(245, 158, 11, 0.25); border-color: #fcd34d; color: #fffbeb; }
+  .pill.warn .dot { background: #fbbf24; }
+  .brand-tag { font-size: 11px; font-weight: 800; color: #eaf5ea; letter-spacing: 0.04em; padding: 0 3px; }
+
+  /* Full-Window Counter Lock Screen (Shown when erpView is hidden on Lock) */
+  .lock-overlay {
+    display: none; position: fixed; inset: 46px 0 0 0; z-index: 999;
+    background: linear-gradient(155deg, #003D32 0%, #005344 55%, #08745A 100%);
+    align-items: center; justify-content: center; padding: 24px;
+  }
+  .lock-overlay.show { display: flex; }
+  .lock-card {
+    width: 100%; max-width: 390px; background: #ffffff; border-radius: 20px;
+    padding: 28px 26px; text-align: center; box-shadow: 0 22px 54px rgba(0,0,0,0.34);
+  }
+  .lock-card h2 { margin: 6px 0 4px; color: #005344; font-size: 20px; }
+  .lock-card p { margin: 0 0 18px; color: #64748b; font-size: 12.5px; }
+  .pin-boxes { display: flex; justify-content: center; gap: 10px; margin-bottom: 14px; }
+  .pin-boxes input {
+    width: 52px; height: 56px; border-radius: 14px; border: 2px solid #cbd5e1;
+    text-align: center; font-size: 24px; font-weight: 900; color: #005344;
+    background: #f8fbf9; outline: none; user-select: text;
+  }
+  .pin-boxes input:focus { border-color: #08745A; background: #eaf5ea; box-shadow: 0 0 0 3px rgba(8,116,90,0.18); }
+  .lock-err { color: #dc2626; font-size: 12px; font-weight: 700; min-height: 18px; margin-bottom: 10px; }
+  .lock-note { font-size: 11px; color: #08745A; background: #eaf5ea; border-radius: 10px; padding: 8px 10px; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <div class="grp">
+      <button id="btnBack" class="tbtn" onclick="AmpsShellApi.navBack()" title="Back">←</button>
+      <button id="btnFwd" class="tbtn" onclick="AmpsShellApi.navForward()" title="Forward">→</button>
+      <button class="tbtn" onclick="AmpsShellApi.navRefreshKeepHw()" title="Reload ERP page without disconnecting Scale, Analyzer or Printer">↻ Refresh</button>
+      <span class="brand-tag">AMPS-SM PC</span>
+    </div>
+
+    <div class="grp">
+      <button id="pillScale" class="pill" onclick="AmpsShellApi.openHardwareWindow('devices')" title="Configure Weighing Scale COM Port">
+        <span class="dot"></span><span id="txtScale">Scale: Off</span>
+      </button>
+      <button id="pillAnal" class="pill" onclick="AmpsShellApi.openHardwareWindow('devices')" title="Configure Milk Analyzer COM Port">
+        <span class="dot"></span><span id="txtAnal">Analyser: Off</span>
+      </button>
+      <button id="pillPrint" class="pill on" onclick="AmpsShellApi.openHardwareWindow('printers')" title="Configure Silent Thermal & A4 PrintHost">
+        <span class="dot"></span><span id="txtPrint">PrintHost: Ready</span>
+      </button>
+    </div>
+
+    <div class="grp">
+      <button id="btnOffline" class="tbtn" onclick="AmpsShellApi.openOfflineWindow()" title="Open Offline SQLite Milk Collection Counter & Queue">⚡ Offline (0)</button>
+      <button class="tbtn" onclick="AmpsShellApi.openHardwareWindow('devices')" title="Hardware & PrintHost Control Center">⚙ Hardware</button>
+      <button id="btnLock" class="tbtn" onclick="handleLockClick()" title="Lock Counter with 4-Digit PIN (Keeps Hardware Connected)">🔒 Lock</button>
+      <button class="tbtn" onclick="AmpsShellApi.navZoom(-0.5)" title="Zoom Out">A-</button>
+      <button class="tbtn" onclick="AmpsShellApi.navZoom(0.5)" title="Zoom In">A+</button>
+      <button class="tbtn" onclick="AmpsShellApi.checkUpdates()" title="Check for Windows Desktop App Updates">⬆</button>
+      <button class="tbtn" onclick="AmpsShellApi.minimizeToTray()" title="Minimize to Tray (Keep PrintHost running)">⬇</button>
+    </div>
+  </div>
+
+  <!-- Local 4-Digit Counter Lock Overlay -->
+  <div id="lockOverlay" class="lock-overlay">
+    <div class="lock-card">
+      <div style="font-size:34px;">🔒</div>
+      <h2>Counter Locked</h2>
+      <p>Enter your 4-digit Counter Security PIN to resume immediately</p>
+      <div class="pin-boxes">
+        <input id="p0" type="password" maxlength="1" inputmode="numeric" oninput="onPinBox(0,this)" onkeydown="onPinKey(0,event)">
+        <input id="p1" type="password" maxlength="1" inputmode="numeric" oninput="onPinBox(1,this)" onkeydown="onPinKey(1,event)">
+        <input id="p2" type="password" maxlength="1" inputmode="numeric" oninput="onPinBox(2,this)" onkeydown="onPinKey(2,event)">
+        <input id="p3" type="password" maxlength="1" inputmode="numeric" oninput="onPinBox(3,this)" onkeydown="onPinKey(3,event)">
+      </div>
+      <div id="lockErr" class="lock-err"></div>
+      <div class="lock-note">✓ Weighing Scale, Milk Analyzer &amp; Silent PrintHost remain connected while locked.</div>
+    </div>
+  </div>
+
+<script>
+function applyHwPill(kind, statusStr) {
+  const pill = document.getElementById(kind === "scale" ? "pillScale" : "pillAnal");
+  const txt = document.getElementById(kind === "scale" ? "txtScale" : "txtAnal");
+  if (!pill || !txt) return;
+  const st = String(statusStr || "disconnected");
+  const lbl = kind === "scale" ? "Scale" : "Analyser";
+  pill.classList.remove("on", "warn");
+  if (st.startsWith("connected:")) {
+    pill.classList.add("on");
+    txt.textContent = `${lbl}: ${st.replace("connected:", "").slice(0, 14)}`;
+  } else if (st.startsWith("reconnecting:")) {
+    pill.classList.add("warn");
+    txt.textContent = `${lbl}: Reconnecting…`;
+  } else {
+    txt.textContent = `${lbl}: Off`;
+  }
+}
+
+function applyPrintStatus(ps) {
+  const pill = document.getElementById("pillPrint");
+  const txt = document.getElementById("txtPrint");
+  if (!pill || !txt || !ps) return;
+  pill.classList.toggle("on", !!ps.running);
+  const pName = ps.thermalPrinter ? ps.thermalPrinter.slice(0, 12) : "Ready";
+  txt.textContent = ps.running ? `PrintHost: ${pName}` : "PrintHost: Off";
+}
+
+function applyOfflineBadge(sum) {
+  const btn = document.getElementById("btnOffline");
+  if (!btn || !sum) return;
+  const pen = Number(sum.pendingCount || 0);
+  btn.textContent = `⚡ Offline (${pen})`;
+  btn.classList.toggle("warn", pen > 0);
+}
+
+function clearPinBoxes() {
+  for (let i = 0; i < 4; i++) document.getElementById("p" + i).value = "";
+  document.getElementById("lockErr").textContent = "";
+}
+
+function applyLockUi(st) {
+  const ov = document.getElementById("lockOverlay");
+  const locked = !!(st && st.locked);
+  ov.classList.toggle("show", locked);
+  if (locked) {
+    clearPinBoxes();
+    setTimeout(() => { try { document.getElementById("p0").focus(); } catch (_e) {} }, 60);
+  }
+}
+
+async function handleLockClick() {
+  const r = await AmpsShellApi.lockNow();
+  if (r && !r.ok && r.needSetup) {
+    AmpsShellApi.openHardwareWindow("app");
+  }
+}
+
+async function onPinBox(idx, el) {
+  el.value = el.value.replace(/\D+/g, "").slice(0, 1);
+  if (el.value && idx < 3) {
+    document.getElementById("p" + (idx + 1)).focus();
+  }
+  const code = [0, 1, 2, 3].map((i) => document.getElementById("p" + i).value).join("");
+  if (code.length === 4) {
+    const res = await AmpsShellApi.unlockWithPin(code);
+    if (res && res.ok) {
+      applyLockUi({ locked: false });
+    } else {
+      document.getElementById("lockErr").textContent = (res && res.error) || "Incorrect 4-digit PIN";
+      setTimeout(() => {
+        clearPinBoxes();
+        document.getElementById("p0").focus();
+      }, 650);
+    }
+  }
+}
+
+function onPinKey(idx, ev) {
+  if (ev.key === "Backspace" && !ev.target.value && idx > 0) {
+    document.getElementById("p" + (idx - 1)).focus();
+  }
+}
+
+async function initToolbar() {
+  const st = await AmpsShellApi.getHardwareState();
+  applyHwPill("scale", st.scale.status);
+  applyHwPill("analyser", st.analyser.status);
+  applyPrintStatus(await AmpsShellApi.getPrintHostStatus());
+  applyOfflineBadge(await AmpsShellApi.offlineGetSummary());
+  applyLockUi(await AmpsShellApi.getLockState());
+}
+
+AmpsShellApi.onHardwareStatus((p) => applyHwPill(p.kind, p.status));
+AmpsShellApi.onPrintHostStatus((ps) => applyPrintStatus(ps));
+AmpsShellApi.onOfflineSummary((s) => applyOfflineBadge(s));
+AmpsShellApi.onLockState((st) => applyLockUi(st));
+AmpsShellApi.onNavState((ns) => {
+  document.getElementById("btnBack").disabled = !ns.canGoBack;
+  document.getElementById("btnFwd").disabled = !ns.canGoForward;
+});
+initToolbar();
+</script>
+</body>
+</html>

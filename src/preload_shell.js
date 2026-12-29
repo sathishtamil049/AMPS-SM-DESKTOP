@@ -59,5 +59,11 @@ contextBridge.exposeInMainWorld("AmpsShellApi", {
   unlockWithPin: (pin) => ipcRenderer.invoke("lock:unlock", pin),
   setLockPin: (pin) => ipcRenderer.invoke("lock:set-pin", pin),
   getLockState: () => ipcRenderer.invoke("lock:state"),
-  onLockState: (cb) => ipcRenderer.on("lock:state", (_e, p) => cb(p))
+  onLockState: (cb) => ipcRenderer.on("lock:state", (_e, p) => cb(p)),
+
+  // v1.2.1: Session RBAC & SaaS Plan Entitlements
+  getSessionStatus: () => ipcRenderer.invoke("session:status"),
+  refreshSessionStatus: () => ipcRenderer.invoke("session:refresh"),
+  onSessionStatus: (cb) => ipcRenderer.on("session:status", (_e, p) => cb(p)),
+  openSubscription: (lockedKey) => ipcRenderer.send("ui:open-subscription", lockedKey || "")
 });
